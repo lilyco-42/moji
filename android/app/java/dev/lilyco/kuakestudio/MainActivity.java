@@ -24,11 +24,11 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 /**
- * 小白入口：点桌面图标 -> 进程内起同一套 kuake-studio axum 服务 -> WebView 打开它。
- * 用户完全不需要知道 IP / 端口，也不用装 kuake CLI。
+ * 小白入口：点桌面图标 -> 进程内起同一套 moji 本机服务 -> WebView 打开它。
+ * 用户不需要知道 IP / 端口。
  *
- * 与桌面端共享 build_registry() / server::serve() / 同一份前端 dist，
- * 唯一区别是这里不唤起外部浏览器，而是内嵌 WebView。
+ * 与桌面端共享 moji_server::serve() 与同一份前端 dist，唯一区别是这里不唤起外部
+ * 浏览器，而是内嵌 WebView。
  */
 public class MainActivity extends Activity {
     private static final String BASE = "http://127.0.0.1:8787";
@@ -117,8 +117,8 @@ public class MainActivity extends Activity {
     }
 
     /**
-     * Rust 的 paths.rs 读 HOME 找凭据，std::env::temp_dir() 读 TMPDIR，
-     * server::default_dist() 读 KUAKE_STUDIO_DIST。都必须先于 loadLibrary 设好，
+     * Rust 侧 moji_server::moji_home() 读 HOME/MOJI_HOME，std::env::temp_dir() 读
+     * TMPDIR，default_dist() 读 MOJI_DIST。都必须先于 loadLibrary 设好，
      * 否则 JNI 里 OnceLock 已经把服务线程拉起来了。
      */
     private void prepare() throws Exception {
@@ -134,12 +134,11 @@ public class MainActivity extends Activity {
 
         Os.setenv("HOME", files.getAbsolutePath(), true);
         Os.setenv("TMPDIR", temp.getAbsolutePath(), true);
-        Os.setenv("KUAKE_STUDIO_DIST", dist.getAbsolutePath(), true);
-        Os.setenv("KUAKE_STUDIO_NO_OPEN", "1", true);
-        Os.setenv("KUAKE_STUDIO_PORT", "8787", true);
-        Os.setenv("KUAKE_STUDIO_BACKEND", "native", true);
+        Os.setenv("MOJI_DIST", dist.getAbsolutePath(), true);
+        Os.setenv("MOJI_PORT", "8787", true);
+        Os.setenv("MOJI_HOME", new File(files, ".config/moji").getAbsolutePath(), true);
 
-        System.loadLibrary("kuake_studio_jni");
+        System.loadLibrary("moji_android");
         nativeStart();
     }
 

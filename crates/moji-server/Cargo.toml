@@ -14,3 +14,7 @@ moji-reader-core = { path = "../moji-reader-core", features = ["http", "sqlite",
 axum = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
 serde_json = "1"
+
+[lib]
+name = "moji_server"
+path = "src/lib.rs"

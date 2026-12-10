@@ -1,20 +1,19 @@
-//! Android JNI 入口：在 App 进程内起 kuake-studio 的 axum 服务。
+//! Android JNI 入口：在 App 进程内起 moji 的本机服务。
 //!
-//! 与桌面端完全同一套 build_registry() / server::serve() / 前端 dist，
-//! 只是不打开外部浏览器 —— WebView 由 Java 层指向 http://127.0.0.1:8787。
+//! 与桌面 `moji-server` 完全同一条装配路径（`moji_server::serve`），只是不打开外部
+//! 浏览器 —— WebView 由 Java 层指向 http://127.0.0.1:8787。
 //!
-//! Java 层在 System.loadLibrary() 之前用 android.system.Os.setenv 设置：
-//!   HOME              应用私有 filesDir（paths.rs / login 写 .env 用）
-//!   TMPDIR            应用 cacheDir（std::env::temp_dir）
-//!   KUAKE_STUDIO_DIST 从 assets 解出的 dist/ 绝对路径
-//!   KUAKE_STUDIO_NO_OPEN=1 / KUAKE_STUDIO_PORT=8787
+//! Java 层在 `System.loadLibrary()` 之前用 `android.system.Os.setenv` 设置：
+//!   HOME       应用私有 filesDir（书架库落在 $HOME/.config/moji）
+//!   TMPDIR     应用 cacheDir / 外部私有下载目录（std::env::temp_dir）
+//!   MOJI_DIST  从 assets 解出的 dist/ 绝对路径
+//!   MOJI_PORT  固定 8787，与 `BASE` 常量一致
+//!   MOJI_HOME  书架库目录（不设则按 XDG 规则推）
 //!
-//! 登录凭据：登录成功后 login.rs 把 cookie 写进 $HOME/.config/kuake/.env（$HOME 就是
-//! filesDir），因此冷启动必须把该文件读回进程环境 —— 这一步在 server::serve() 里统一做，
-//! 与桌面 main.rs 走同一入口，本文件不需要重复调用。
-//! 因此 JNI 函数不需要解析 jstring，签名里前 2 个参数忽略即可。
+//! 因此 JNI 函数不解析任何 jstring，前两个参数只是签名占位。
 
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 static STARTED: OnceLock<()> = OnceLock::new();
@@ -28,40 +27,46 @@ pub extern "C" fn Java_dev_lilyco_kuakestudio_MainActivity_nativeStart(
 ) {
     STARTED.get_or_init(|| {
         std::thread::Builder::new()
-            .name("kuake-studio-server".into())
+            .name("moji-server".into())
             .spawn(run_server)
-            .expect("启动 kuake-studio 服务线程失败");
+            .expect("启动 moji 服务线程失败");
     });
 }
 
+fn env_path(name: &str) -> Option<PathBuf> {
+    let value = std::env::var(name).ok()?;
+    let value = value.trim();
+    (!value.is_empty()).then(|| PathBuf::from(value))
+}
+
 fn run_server() {
-    // 桌面 main.rs 的等价装配；端口固定 8787，前端 WebView 也写死这个地址。
-    let port: u16 = std::env::var("KUAKE_STUDIO_PORT")
+    let port: u16 = std::env::var("MOJI_PORT")
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(8787);
+    let dist = env_path("MOJI_DIST")
+        .or_else(moji_server::default_dist)
+        .unwrap_or_else(|| PathBuf::from("dist"));
+    let home = env_path("MOJI_HOME").unwrap_or_else(moji_server::moji_home);
 
-    let token: String = {
-        use rand::distributions::Alphanumeric;
-        use rand::Rng;
-        rand::thread_rng()
-            .sample_iter(&Alphanumeric)
-            .take(40)
-            .map(char::from)
-            .collect()
-    };
+    eprintln!(
+        "[moji/android] port={port} dist={} home={}",
+        dist.display(),
+        home.display()
+    );
 
-    let dist = kuake_studio::server::default_dist();
-    eprintln!("[kuake-studio/android] dist = {}", dist.display());
-    let state = kuake_studio::server::build_state(kuake_studio::build_registry(), token, dist);
-
-    let rt = tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
         .enable_all()
         .build()
         .expect("无法创建 tokio runtime");
 
-    if let Err(e) = rt.block_on(kuake_studio::server::serve(state, port)) {
-        eprintln!("[kuake-studio/android] 监听 127.0.0.1:{port} 失败: {e}");
+    if let Err(err) = runtime.block_on(moji_server::serve(moji_server::Options {
+        port,
+        dist,
+        home,
+        token: None,
+    })) {
+        eprintln!("[moji/android] 监听 127.0.0.1:{port} 失败: {err}");
     }
 }

@@ -2,7 +2,7 @@
 # 本机 / CI 通用：交叉编译 Android JNI cdylib（desktop 特性 = 进程内跑同一套 axum 服务）。
 # 用法：./android/tools/build-jni.sh [rust-target ...]
 #   默认 aarch64-linux-android；传多个就编多个，例如再加 x86_64-linux-android 给模拟器。
-# 产物：android/target/<triple>/release/libkuake_studio_jni.so
+# 产物：android/target/<triple>/release/libmoji_android.so
 set -eo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -47,7 +47,7 @@ for t in "$@"; do
   esac
   echo "[jni] === cargo build --release --target $t ==="
   cargo build --release --locked --target "$t"
-  so="$CARGO_TARGET_DIR/$t/release/libkuake_studio_jni.so"
+  so="$CARGO_TARGET_DIR/$t/release/libmoji_android.so"
   [ -f "$so" ] || { echo "缺产物: $so" >&2; exit 1; }
   echo "[jni] OK: $so"
 done

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # 不用 Gradle / AndroidX：aapt2 + javac + d8 + zipalign + apksigner 纯命令行打出可安装 APK。
 # 本机与 GitHub Actions 共用；外部依赖只有 android.jar / build-tools / NDK / JDK。
-# 自动收集 android/target/<triple>/release/libkuake_studio_jni.so 的所有 ABI 打进同一个 APK，
-# arm64 真机与 x86_64 模拟器都能装。可用 KUAKE_STUDIO_SO 单独指定一个 .so（只打 arm64）。
+# 自动收集 android/target/<triple>/release/libmoji_android.so 的所有 ABI 打进同一个 APK，
+# arm64 真机与 x86_64 模拟器都能装。可用 MOJI_SO 单独指定一个 .so（只打 arm64）。
 set -eo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
@@ -43,27 +43,27 @@ if [ "${KUAKE_STUDIO_APK_DEBUGGABLE:-0}" = "1" ]; then
 fi
 
 # KUAKE_STUDIO_APK_DEBUGGABLE=1 出一个 android:debuggable="true" 的诊断包，
-# 文件名带 -debuggable 后缀，绝不会顶替要发布的 kuake-studio-<ver>-android.apk。
+# 文件名带 -debuggable 后缀，绝不会顶替要发布的 moji-<ver>-android.apk。
 # 只用于 adb run-as 进 App 私有目录验证凭据落盘（生产包保持不可调试）。
 if [ "${KUAKE_STUDIO_APK_DEBUGGABLE:-0}" = "1" ]; then
-  OUT="$REPO/pkg/kuake-studio-$VER-android-debuggable.apk"
+  OUT="$REPO/pkg/moji-$VER-android-debuggable.apk"
 else
-  OUT="$REPO/pkg/kuake-studio-$VER-android.apk"
+  OUT="$REPO/pkg/moji-$VER-android.apk"
 fi
 mkdir -p "$(dirname "$OUT")"
 
 # 前端产物打成单个 zip，Java 层用 ZipInputStream 解到 filesDir/dist
 (cd "$FRONTEND_DIST" && zip -q -r "$WORK/assets/dist.zip" .)
 
-# 收集 JNI .so -> lib/<abi>/libkuake_studio_jni.so（未压缩存储，Android 直接 mmap）
+# 收集 JNI .so -> lib/<abi>/libmoji_android.so（未压缩存储，Android 直接 mmap）
 SO_COUNT=0
-if [ -n "$KUAKE_STUDIO_SO" ]; then
-  [ -f "$KUAKE_STUDIO_SO" ] || { echo "找不到 KUAKE_STUDIO_SO=$KUAKE_STUDIO_SO" >&2; exit 1; }
+if [ -n "$MOJI_SO" ]; then
+  [ -f "$MOJI_SO" ] || { echo "找不到 MOJI_SO=$MOJI_SO" >&2; exit 1; }
   mkdir -p "$WORK/lib/arm64-v8a"
-  cp "$KUAKE_STUDIO_SO" "$WORK/lib/arm64-v8a/libkuake_studio_jni.so"
+  cp "$MOJI_SO" "$WORK/lib/arm64-v8a/libmoji_android.so"
   SO_COUNT=1
 else
-  for so in "$REPO"/android/target/*/release/libkuake_studio_jni.so; do
+  for so in "$REPO"/android/target/*/release/libmoji_android.so; do
     [ -f "$so" ] || continue
     triple=$(basename "$(dirname "$(dirname "$so")")")
     case "$triple" in
@@ -73,7 +73,7 @@ else
       *) echo "[apk] 跳过未知 ABI 目录: $triple" >&2; continue ;;
     esac
     mkdir -p "$WORK/lib/$abi"
-    cp "$so" "$WORK/lib/$abi/libkuake_studio_jni.so"
+    cp "$so" "$WORK/lib/$abi/libmoji_android.so"
     SO_COUNT=$((SO_COUNT+1))
     echo "[apk] ABI $abi <- $triple"
   done
@@ -100,7 +100,7 @@ javac -Xlint:-options -encoding UTF-8 -source 8 -target 8 \
 
 # 3) dex + 未压缩 .so 追加进 APK
 cp "$WORK/base.apk" "$WORK/unsigned.apk"
-(cd "$WORK" && zip -q -0 unsigned.apk classes.dex $(find lib -name libkuake_studio_jni.so | sort))
+(cd "$WORK" && zip -q -0 unsigned.apk classes.dex $(find lib -name libmoji_android.so | sort))
 
 # 4) 16K 页对齐（Android 15+）；老 build-tools 没有 -P 时退回普通 4 字节对齐
 if ! "$BT/zipalign" -f -P 16 4 "$WORK/unsigned.apk" "$WORK/aligned.apk" 2>/dev/null; then
@@ -124,6 +124,6 @@ fi
 
 echo "[apk] apksigner verify:"
 "$BT/apksigner" verify --verbose --min-sdk-version 24 "$OUT"
-echo "[apk] ABIs: $(cd "$WORK" && find lib -name libkuake_studio_jni.so | tr '\n' ' ')"
+echo "[apk] ABIs: $(cd "$WORK" && find lib -name libmoji_android.so | tr '\n' ' ')"
 echo "[apk] OK -> $OUT ($(stat -c %s "$OUT") 字节, version=$VER)"
 echo "[apk] 安装: adb install -r $OUT"

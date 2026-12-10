@@ -32,6 +32,10 @@ const ALLOCATE_SUCCESS: u16 = 0x0103;
 const ALLOCATE_ERROR: u16 = 0x0113;
 
 /// ChannelData 消息（不是 STUN 消息，头是 `channel / length` 四字节）。
+///
+/// 现在只有 [`Peer`](crate::p2p::Peer) 的中继路径会用到它——TURN 客户端本身
+/// 不需要发 ChannelData，所以单测编不过「未使用」检查时这里是允许的。
+#[allow(dead_code)]
 pub(crate) const CHANNEL_DATA: u16 = 0x0014;
 /// Data Indication：没绑 channel 时服务器用这个把对端的数据送过来。
 pub(crate) const DATA_INDICATION: u16 = 0x0017;
@@ -47,6 +51,8 @@ const ATTR_REALM: u16 = 0x0014;
 const ATTR_NONCE: u16 = 0x0015;
 const ATTR_XOR_RELAYED: u16 = 0x0016;
 const ATTR_REQUESTED_TRANSPORT: u16 = 0x0019;
+/// 服务器可选的 SOFTWARE 属性，客户端只读不发。
+#[allow(dead_code)]
 const ATTR_SOFTWARE: u16 = 0x8022;
 
 /// 分配租约的默认时长：RFC 5766 允许 600 秒，也是 coturn 的默认值。
@@ -168,7 +174,7 @@ impl TurnClient {
             return Err(bad("401 里缺 REALM 或 NONCE"));
         }
         let key = long_term_key(&server.username, &realm, &server.password);
-        let auth = vec![
+        let auth = [
             (ATTR_USERNAME, server.username.as_bytes().to_vec()),
             (ATTR_REALM, realm.as_bytes().to_vec()),
             (ATTR_NONCE, nonce.as_bytes().to_vec()),
@@ -203,8 +209,15 @@ impl TurnClient {
     /// 且 `LIFETIME` 决定新的租约长度。
     pub fn refresh(&mut self, socket: &UdpSocket, timeout: Duration) -> Result<(), ReaderError> {
         let attrs = self.auth_attrs();
-        let reply = exchange(socket, self.server.addr, REFRESH, &attrs, &self.key, timeout)
-            .map_err(|e| ReaderError::Config(format!("TURN 续租失败：{e}")))?;
+        let reply = exchange(
+            socket,
+            self.server.addr,
+            REFRESH,
+            &attrs,
+            &self.key,
+            timeout,
+        )
+        .map_err(|e| ReaderError::Config(format!("TURN 续租失败：{e}")))?;
         if reply.method != ALLOCATE_SUCCESS {
             return Err(ReaderError::Config(format!(
                 "TURN 续租被拒：{} {}",
@@ -259,8 +272,15 @@ impl TurnClient {
             (ATTR_XOR_PEER, peer_val),
         ];
         bind.extend(self.auth_attrs());
-        let reply = exchange(socket, self.server.addr, CHANNEL_BIND, &bind, &self.key, timeout)
-            .map_err(|e| ReaderError::Config(format!("TURN 绑 channel 失败：{e}")))?;
+        let reply = exchange(
+            socket,
+            self.server.addr,
+            CHANNEL_BIND,
+            &bind,
+            &self.key,
+            timeout,
+        )
+        .map_err(|e| ReaderError::Config(format!("TURN 绑 channel 失败：{e}")))?;
         if reply.code().is_some() {
             return Err(ReaderError::Config(format!(
                 "TURN 绑 channel 被拒：{} {}",
@@ -318,7 +338,14 @@ impl TurnClient {
     pub fn release(self, socket: &UdpSocket, timeout: Duration) {
         let mut attrs = self.auth_attrs();
         attrs.push((ATTR_LIFETIME, 0u32.to_be_bytes().to_vec()));
-        let _ = exchange(socket, self.server.addr, REFRESH, &attrs, &self.key, timeout);
+        let _ = exchange(
+            socket,
+            self.server.addr,
+            REFRESH,
+            &attrs,
+            &self.key,
+            timeout,
+        );
     }
 
     /// 服务器地址（`drive` 里要按它认出「这包是中继回来的」）。
@@ -483,7 +510,9 @@ fn exchange(
                     return Ok(parsed);
                 }
             }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
+            {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "TURN 没有响应"));
             }
             Err(e) => return Err(e),
@@ -544,7 +573,10 @@ mod tests {
         let frame = client.wrap(peer, b"page-data").unwrap();
         assert_eq!(&frame[..2], &0x4001u16.to_be_bytes());
         assert_eq!(&frame[2..4], &9u16.to_be_bytes());
-        assert_eq!(client.unwrap_inbound(&frame).unwrap(), (peer, b"page-data".to_vec()));
+        assert_eq!(
+            client.unwrap_inbound(&frame).unwrap(),
+            (peer, b"page-data".to_vec())
+        );
         // 未绑定的对端不给装包
         let other: SocketAddr = "10.0.0.9:9999".parse().unwrap();
         assert!(client.wrap(other, b"x").is_none());
@@ -573,10 +605,7 @@ mod tests {
             let mut relayed: Option<SocketAddr> = None;
             let mut peer_seen: Option<SocketAddr> = None;
             let mut channel = 0u16;
-            loop {
-                let Ok((n, from)) = server_socket.recv_from(&mut buf) else {
-                    break;
-                };
+            while let Ok((n, from)) = server_socket.recv_from(&mut buf) {
                 let first = u16::from_be_bytes([buf[0], buf[1]]);
                 if (0x4000..=0x7FFF).contains(&first) {
                     // ChannelData：把负载当成「对端发来的」原样送回（回环中继）
