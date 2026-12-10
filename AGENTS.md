@@ -56,12 +56,13 @@ cargo run -p moji-reader-core --features openapi --example dump_openapi > specs/
 | 想改 | 改这里 |
 | --- | --- |
 | 书架/进度/缓存账本 | `crates/moji-reader-core/src/store.rs`（改表要升 `SCHEMA_VERSION`） |
-| CBZ/OPDS 导入 | `crates/moji-reader-core/src/library.rs` |
+| CBZ/OPDS 导入、目录扫描 | `crates/moji-reader-core/src/library.rs`（`scan` 列页 / `scan_dir` 找包） |
 | 缓存淘汰 | `crates/moji-reader-core/src/lib.rs::Cache::plan_evict` |
 | P2P 换页 | `crates/moji-reader-core/src/p2p.rs` |
 | NAT 穿透（STUN/TURN） | `crates/moji-reader-core/src/stun.rs`、`turn.rs` |
 | HTTP 契约 | `crates/moji-reader-core/src/http.rs` + 重导 spec |
-| 本机服务/令牌闸 | `crates/moji-server/src/main.rs` |
+| 书架前端（搜索/排序/封面/删除） | `frontend/src/components/views/moji-view.tsx` |
+| 本机服务/令牌闸 | `crates/moji-server/src/lib.rs` |
 | 深链协议 | `crates/kuake-protocol/src/lib.rs` + `include/kuake_protocol.h` |
 | Electron 壳 | `apps/electron/src/main.js`、`electron-builder.yml` |
 | Android 壳 | `android/src/lib.rs`（JNI）、`android/app/src/main/AndroidManifest.xml` |

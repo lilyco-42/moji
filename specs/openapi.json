@@ -10,6 +10,41 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/reader/book/{book}": {
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "summary": "从书架删除（含进度与缓存）",
+        "operationId": "delete_book",
+        "parameters": [
+          {
+            "name": "book",
+            "in": "path",
+            "description": "书 id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "已删除"
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaderError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reader/cache": {
       "get": {
         "tags": [
@@ -140,6 +175,48 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Book"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaderError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reader/import/batch": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "批量导入（逐条回执）",
+        "description": "逐条返回结果：一本坏包不能让其余九本白导。路径与错误都原样带回，\n前端按 path 对回自己的列表即可。",
+        "operationId": "import_batch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportBatchReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportBatchBody"
                 }
               }
             }
@@ -324,6 +401,59 @@
             }
           },
           "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaderError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reader/scan": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "summary": "扫描目录，列出可导入的 CBZ",
+        "operationId": "get_scan",
+        "parameters": [
+          {
+            "name": "dir",
+            "in": "query",
+            "description": "要扫的目录",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "depth",
+            "in": "query",
+            "description": "递归深度，默认 4",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanBody"
+                }
+              }
+            }
+          },
+          "400": {
             "description": "",
             "content": {
               "application/json": {
@@ -712,6 +842,65 @@
         "type": "string",
         "description": "资源 id（书籍 / 分享 / 房间号共用一套字符集）。"
       },
+      "ImportBatchBody": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportOutcome"
+            }
+          }
+        }
+      },
+      "ImportBatchReq": {
+        "type": "object",
+        "description": "批量导入请求。",
+        "required": [
+          "paths"
+        ],
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "要导入的绝对路径（通常来自 `/api/reader/scan`）"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ImportOutcome": {
+        "type": "object",
+        "description": "单本导入结果：成功带 `book`，失败带 `error`。",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "book": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Book"
+              }
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
       "ImportReq": {
         "type": "object",
         "description": "导入一个 CBZ：扫出页数、登记书、记住源路径。",
@@ -1002,6 +1191,88 @@
             }
           }
         ]
+      },
+      "ScanBody": {
+        "type": "object",
+        "required": [
+          "dir",
+          "depth",
+          "files"
+        ],
+        "properties": {
+          "depth": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "dir": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScanEntry"
+            }
+          }
+        }
+      },
+      "ScanEntry": {
+        "type": "object",
+        "description": "扫描结果里的一条。",
+        "required": [
+          "path",
+          "title",
+          "bytes",
+          "pages",
+          "book",
+          "on_shelf"
+        ],
+        "properties": {
+          "book": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "on_shelf": {
+            "type": "boolean",
+            "description": "是否已经在书架里（前端据此禁用「导入」）"
+          },
+          "pages": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
+      "ScanQuery": {
+        "type": "object",
+        "description": "扫描参数。",
+        "required": [
+          "dir"
+        ],
+        "properties": {
+          "depth": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "minimum": 0
+          },
+          "dir": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "SwapEvent": {
         "type": "string",

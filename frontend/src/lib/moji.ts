@@ -25,6 +25,9 @@ export type ProgressBody = Schemas["ProgressBody"];
 export type EnvBody = Schemas["EnvBody"];
 export type SwapStateView = Schemas["SwapStateView"];
 export type SwapSdpIn = Schemas["SwapSdp"];
+export type ScanEntry = Schemas["ScanEntry"];
+export type ScanBody = Schemas["ScanBody"];
+export type ImportOutcome = Schemas["ImportOutcome"];
 
 async function readerFetch(path: string, init?: RequestInit): Promise<Response> {
   const send = () =>
@@ -112,6 +115,41 @@ export async function importCbz(path: string): Promise<Book> {
       body: JSON.stringify({ path }),
     }),
   );
+}
+
+/** 扫目录：列出现在就能导入的 CBZ（已数过页数，不会点进去才发现是坏包）。 */
+export async function scanDir(dir: string, depth?: number): Promise<ScanBody> {
+  const q = new URLSearchParams({ dir });
+  if (depth != null) q.set("depth", String(depth));
+  return jsonOrThrow<ScanBody>(await readerFetch(`/api/reader/scan?${q.toString()}`));
+}
+
+/**
+ * 批量导入：逐条回执。
+ *
+ * 一本坏包不该让其余的白导，所以这里不抛异常——把 `results` 原样交给调用方，
+ * 由它按 path 对回列表并统计成功/失败。
+ */
+export async function importBatch(paths: string[]): Promise<ImportOutcome[]> {
+  const body = await jsonOrThrow<{ results: ImportOutcome[] }>(
+    await readerFetch("/api/reader/import/batch", {
+      method: "POST",
+      body: JSON.stringify({ paths }),
+    }),
+  );
+  return body.results;
+}
+
+/** 从书架删一本书（后端会连进度与缓存一起清，源文件不动）。 */
+export async function removeBook(book: string): Promise<void> {
+  const res = await readerFetch(`/api/reader/book/${encodeURIComponent(book)}`, {
+    method: "DELETE",
+  });
+  // 204 没有 body，不能走 jsonOrThrow
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text.trim() || `HTTP ${res.status}`);
+  }
 }
 
 /**

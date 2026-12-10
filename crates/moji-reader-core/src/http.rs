@@ -9,7 +9,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
@@ -290,6 +290,62 @@ pub struct ImportReq {
     pub path: String,
 }
 
+/// 批量导入请求。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ImportBatchReq {
+    /// 要导入的绝对路径（通常来自 `/api/reader/scan`）
+    pub paths: Vec<String>,
+}
+
+/// 单本导入结果：成功带 `book`，失败带 `error`。
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ImportOutcome {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub book: Option<Book>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ImportBatchBody {
+    pub results: Vec<ImportOutcome>,
+}
+
+/// 扫描参数。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScanQuery {
+    pub dir: String,
+    pub depth: Option<u32>,
+}
+
+/// 扫描结果里的一条。
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScanEntry {
+    pub path: String,
+    pub title: String,
+    pub bytes: u64,
+    pub pages: u32,
+    pub book: String,
+    /// 是否已经在书架里（前端据此禁用「导入」）
+    pub on_shelf: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ScanBody {
+    pub dir: String,
+    pub depth: u32,
+    pub files: Vec<ScanEntry>,
+}
+
 /// 取页参数（1 基页码，和书架/进度同一口径）。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -341,7 +397,54 @@ async fn import_book(
     State(st): State<Shared>,
     Json(req): Json<ImportReq>,
 ) -> Result<Json<Book>, ReaderError> {
-    let raw = req.path.trim();
+    Ok(Json(import_one(&st, &req.path).await?))
+}
+
+/// 导入一批（扫描结果里勾中的那些）。
+///
+/// 逐条返回结果：一本坏包不能让其余九本白导。路径与错误都原样带回，
+/// 前端按 path 对回自己的列表即可。
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/import/batch", tag = "library",
+    summary = "批量导入（逐条回执）",
+    request_body = ImportBatchReq,
+    responses((status = 200, body = ImportBatchBody), (status = 400, body = ReaderError))))]
+async fn import_batch(
+    State(st): State<Shared>,
+    Json(req): Json<ImportBatchReq>,
+) -> Result<Json<ImportBatchBody>, ReaderError> {
+    if req.paths.is_empty() {
+        return Err(ReaderError::Config("paths 不能为空".into()));
+    }
+    if req.paths.len() > MAX_BATCH {
+        return Err(ReaderError::Range(format!(
+            "一次最多导入 {MAX_BATCH} 本（收到 {}）",
+            req.paths.len()
+        )));
+    }
+    let mut results = Vec::with_capacity(req.paths.len());
+    for raw in &req.paths {
+        match import_one(&st, raw).await {
+            Ok(book) => results.push(ImportOutcome {
+                path: raw.clone(),
+                book: Some(book),
+                error: None,
+            }),
+            Err(e) => results.push(ImportOutcome {
+                path: raw.clone(),
+                book: None,
+                error: Some(e.to_string()),
+            }),
+        }
+    }
+    Ok(Json(ImportBatchBody { results }))
+}
+
+/// 一次批量导入的上限：再多就该走命令行/后台任务，不该让一个 HTTP 请求占着不放。
+const MAX_BATCH: usize = 200;
+
+/// 导入一本书：数页数、写书架、记源路径，必要时清掉超出新页数的旧缓存。
+async fn import_one(st: &Shared, raw: &str) -> Result<Book, ReaderError> {
+    let raw = raw.trim();
     if raw.is_empty() {
         return Err(ReaderError::Config("path 不能为空".into()));
     }
@@ -390,9 +493,87 @@ async fn import_book(
             }
         }
     }
-    Ok(Json(book))
+    Ok(book)
 }
 
+/// 扫描目录：列出现在就能导入的漫画包。
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/scan", tag = "library",
+    summary = "扫描目录，列出可导入的 CBZ",
+    params(("dir" = String, Query, description = "要扫的目录"), ("depth" = Option<u32>, Query, description = "递归深度，默认 4")),
+    responses((status = 200, body = ScanBody), (status = 400, body = ReaderError))))]
+async fn get_scan(
+    State(st): State<Shared>,
+    Query(q): Query<ScanQuery>,
+) -> Result<Json<ScanBody>, ReaderError> {
+    let dir = q.dir.trim();
+    if dir.is_empty() {
+        return Err(ReaderError::Config("dir 不能为空".into()));
+    }
+    let depth = q.depth.unwrap_or(library::SCAN_DEFAULT_DEPTH);
+    if depth > 32 {
+        return Err(ReaderError::Range(format!(
+            "depth 太大：{depth}（上限 32）"
+        )));
+    }
+    let found = library::scan_dir(FsPath::new(dir), depth, library::SCAN_DEFAULT_LIMIT)?;
+    // 已在书架的标出来：前端就不用自己比 id，也不会重复导入
+    let on_shelf: std::collections::HashSet<String> = {
+        let g = st.read().await;
+        g.shelf.books.iter().map(|b| b.id.to_string()).collect()
+    };
+    let files = found
+        .into_iter()
+        .map(|f| ScanEntry {
+            on_shelf: on_shelf.contains(&f.book),
+            path: f.path,
+            title: f.title,
+            bytes: f.bytes,
+            pages: f.pages,
+            book: f.book,
+        })
+        .collect();
+    Ok(Json(ScanBody {
+        dir: dir.to_string(),
+        depth,
+        files,
+    }))
+}
+
+/// 删一本书：书架、进度、缓存账本与缓存文件一起清。
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/reader/book/{book}", tag = "library",
+    summary = "从书架删除（含进度与缓存）",
+    params(("book" = String, Path, description = "书 id")),
+    responses((status = 204, description = "已删除"), (status = 404, body = ReaderError))))]
+async fn delete_book(
+    State(st): State<Shared>,
+    Path(book): Path<String>,
+) -> Result<StatusCode, ReaderError> {
+    let id = parse_id(&book)?;
+    let mut g = st.write().await;
+    g.shelf.remove(&id)?;
+    let victims: Vec<(Id, u32)> = g
+        .cache
+        .entries
+        .iter()
+        .filter(|e| e.book == id)
+        .map(|e| (e.book.clone(), e.page))
+        .collect();
+    g.cache.evict(&victims);
+    // persist 里会做整表同步：库中这本书连同行/源路径/缓存账本一起消失
+    g.persist()?;
+    if let Some(home) = g.home.clone() {
+        for (b, p) in &victims {
+            if let Some(f) = find_cached(&home, b, *p) {
+                let _ = std::fs::remove_file(f);
+            }
+        }
+        // 整目录可能还有别的扩展名残留，清空它
+        let _ = std::fs::remove_dir(home.join("pages").join(book.replace(['/', '\\'], "_")));
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// 取一页真字节
 /// 取一页真字节：先看缓存文件（离线可读），没有再回源包解压。
 ///
 /// 回源时会**按真实字节数记账**——占位字节只存在于前端预取，真读过一次之后账本就是真的。
@@ -993,6 +1174,9 @@ pub fn router(state: Shared) -> Router {
         // 下面是 P4 的两条：导入 CBZ、取真页字节；OPDS 给第三方阅读器当目录用。
         .route("/api/reader/env", get(get_env))
         .route("/api/reader/import", post(import_book))
+        .route("/api/reader/import/batch", post(import_batch))
+        .route("/api/reader/scan", get(get_scan))
+        .route("/api/reader/book/{book}", delete(delete_book))
         .route("/api/reader/page", get(get_page))
         .route("/opds", get(get_opds));
     // 契约文档：只在 openapi feature 下挂，生产二进制默认不带。
@@ -1540,6 +1724,23 @@ mod tests {
         path
     }
 
+    /// 在指定目录造一个 `pages` 页的 CBZ，文件名即书名。
+    #[cfg(feature = "sqlite")]
+    fn cbz_named(dir: &std::path::Path, name: &str, pages: usize) {
+        use std::io::Write;
+        std::fs::create_dir_all(dir).expect("mkdir");
+        let path = dir.join(name);
+        let file = std::fs::File::create(&path).expect("create cbz");
+        let mut zw = zip::ZipWriter::new(file);
+        for i in 0..pages {
+            let entry = format!("{:03}.png", i + 1);
+            zw.start_file(&entry, zip::write::SimpleFileOptions::default())
+                .expect("start");
+            zw.write_all(format!("P{i}").as_bytes()).expect("write");
+        }
+        zw.finish().expect("finish");
+    }
+
     #[cfg(feature = "sqlite")]
     fn app_with_store(home: &std::path::Path) -> Router {
         let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
@@ -1695,6 +1896,210 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
+    /// 管理面向的三条：扫目录 → 批量导入 → 删除（连带清缓存）。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn scan_import_batch_then_delete_clears_everything() {
+        let home = tmp_home("manage");
+        let lib_dir = home.join("漫画库");
+        let sub_dir = lib_dir.join("第二部");
+        std::fs::create_dir_all(&sub_dir).expect("mkdir");
+        // 三本：根目录一本、子目录两本
+        for (dir, name, pages) in [
+            (lib_dir.as_path(), "海贼王 第01卷.cbz", 3usize),
+            (sub_dir.as_path(), "进击的巨人 第01卷.cbz", 2),
+            (sub_dir.as_path(), "灌篮高手 第01卷.cbz", 1),
+        ] {
+            cbz_named(dir, name, pages);
+        }
+        // 干扰项：隐藏目录里的包、非 zip
+        let hidden = lib_dir.join(".trash");
+        std::fs::create_dir_all(&hidden).expect("mkdir");
+        cbz_named(&hidden, "不该出现.cbz", 1);
+        std::fs::write(lib_dir.join("说明.txt"), b"x").expect("write");
+
+        let app = app_with_store(&home);
+
+        // 1) 扫描：三本，按书名自然序，子目录也扫到，隐藏目录跳过
+        let (s, body) = call(
+            &app,
+            Request::get(format!("/api/reader/scan?dir={}", lib_dir.display()))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let files = v["files"].as_array().expect("files");
+        assert_eq!(files.len(), 3, "{body}");
+        let titles: Vec<&str> = files.iter().map(|f| f["title"].as_str().unwrap()).collect();
+        assert_eq!(
+            titles,
+            vec!["海贼王 第01卷", "灌篮高手 第01卷", "进击的巨人 第01卷"]
+        );
+        assert_eq!(files[0]["on_shelf"], false);
+
+        // 2) 批量导入：三个路径，其中夹一条不存在的
+        let paths: Vec<String> = files
+            .iter()
+            .map(|f| format!(r#""{}""#, f["path"].as_str().unwrap()))
+            .collect();
+        let body_in = format!(r#"{{"paths":[{}, "/no/such/book.cbz"]}}"#, paths.join(","));
+        let (s, body) = call(&app, json_req("POST", "/api/reader/import/batch", &body_in)).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let results = v["results"].as_array().expect("results");
+        assert_eq!(results.len(), 4);
+        assert_eq!(results.iter().filter(|r| r["book"].is_object()).count(), 3);
+        assert!(results[3]["error"].is_string(), "坏路径要有回执：{body}");
+        assert!(results[0]["book"]["pages"].as_u64().unwrap() >= 1);
+
+        // 3) 书架里 now 有三本，扫描结果里的 on_shelf 变 true
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&body).expect("json")["books"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+        let (_, body) = call(
+            &app,
+            Request::get(format!("/api/reader/scan?dir={}", lib_dir.display()))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(v["files"][0]["on_shelf"], true, "{body}");
+
+        // 4) 给其中一本记一页缓存，然后删书：缓存文件、账本、源路径全没
+        let first_id = results[0]["book"]["id"].as_str().unwrap().to_string();
+        // 真翻一页：取页会把字节落盘并按真实大小记账（账本接口本身不写文件）
+        let (s, _, bytes) = call_raw(
+            &app,
+            Request::get(format!("/api/reader/page?book={first_id}&page=1"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(!bytes.is_empty());
+        let cached = crate::library::page_cache_path(&home, &first_id, 1, "png");
+        assert!(
+            cached.is_file(),
+            "先确认缓存真的落盘了：{}",
+            cached.display()
+        );
+
+        let (s, _) = call(
+            &app,
+            Request::delete(format!("/api/reader/book/{first_id}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        assert!(!cached.exists(), "删书要把缓存文件一起删掉");
+
+        let (s, _) = call(
+            &app,
+            Request::get(format!("/api/reader/page?book={first_id}&page=1"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "删掉的书写不该还能翻");
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/cache")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert!(body.contains("\"pages\":0"), "缓存账本应清空：{body}");
+
+        // 5) 删不存在的书 → 404；再删一次同一本也 404
+        let (s, _) = call(
+            &app,
+            Request::delete(format!("/api/reader/book/{first_id}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+    }
+
+    /// 批量导入的入参校验：空数组与超上限都该被拒。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn import_batch_rejects_empty_and_oversized_requests() {
+        let home = tmp_home("batch-limits");
+        let app = app_with_store(&home);
+
+        let (s, body) = call(
+            &app,
+            json_req("POST", "/api/reader/import/batch", r#"{"paths":[]}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+
+        let many = vec![r#""/x.cbz""#; 201].join(",");
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/import/batch",
+                &format!(r#"{{"paths":[{many}]}}"#),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("一次最多导入"), "{body}");
+    }
+
+    /// 扫描接口的入参校验。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn scan_rejects_empty_dir_and_absurd_depth() {
+        let home = tmp_home("scan-limits");
+        let app = app_with_store(&home);
+
+        let (s, _) = call(
+            &app,
+            Request::get("/api/reader/scan?dir=")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/scan?dir=/tmp&depth=99")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("depth 太大"), "{body}");
+
+        let (s, _) = call(
+            &app,
+            Request::get("/api/reader/scan?dir=/no/such/dir")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
     fn tmp_home(tag: &str) -> std::path::PathBuf {
         let base = std::env::var("CARGO_TARGET_TMPDIR")
             .map(std::path::PathBuf::from)

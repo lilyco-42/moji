@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/reader/book/{book}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 从书架删除（含进度与缓存） */
+        delete: operations["delete_book"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reader/cache": {
         parameters: {
             query?: never;
@@ -54,6 +71,27 @@ export interface paths {
         put?: never;
         /** 导入 CBZ（扫页数 + 记源路径） */
         post: operations["import_book"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reader/import/batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 批量导入（逐条回执）
+         * @description 逐条返回结果：一本坏包不能让其余九本白导。路径与错误都原样带回，
+         *     前端按 path 对回自己的列表即可。
+         */
+        post: operations["import_batch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -123,6 +161,23 @@ export interface paths {
         };
         /** 这本书读到第几页 */
         get: operations["get_progress"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reader/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 扫描目录，列出可导入的 CBZ */
+        get: operations["get_scan"];
         put?: never;
         post?: never;
         delete?: never;
@@ -301,6 +356,20 @@ export interface components {
         };
         /** @description 资源 id（书籍 / 分享 / 房间号共用一套字符集）。 */
         Id: string;
+        ImportBatchBody: {
+            results: components["schemas"]["ImportOutcome"][];
+        };
+        /** @description 批量导入请求。 */
+        ImportBatchReq: {
+            /** @description 要导入的绝对路径（通常来自 `/api/reader/scan`） */
+            paths: string[];
+        };
+        /** @description 单本导入结果：成功带 `book`，失败带 `error`。 */
+        ImportOutcome: {
+            book?: null | components["schemas"]["Book"];
+            error?: string | null;
+            path: string;
+        };
         /** @description 导入一个 CBZ：扫出页数、登记书、记住源路径。 */
         ImportReq: {
             path: string;
@@ -382,6 +451,30 @@ export interface components {
         } | {
             Range: string;
         };
+        ScanBody: {
+            /** Format: int32 */
+            depth: number;
+            dir: string;
+            files: components["schemas"]["ScanEntry"][];
+        };
+        /** @description 扫描结果里的一条。 */
+        ScanEntry: {
+            book: string;
+            /** Format: int64 */
+            bytes: number;
+            /** @description 是否已经在书架里（前端据此禁用「导入」） */
+            on_shelf: boolean;
+            /** Format: int32 */
+            pages: number;
+            path: string;
+            title: string;
+        };
+        /** @description 扫描参数。 */
+        ScanQuery: {
+            /** Format: int32 */
+            depth?: number | null;
+            dir: string;
+        };
         /**
          * @description 驱动状态机的事件。
          * @enum {string}
@@ -427,6 +520,35 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    delete_book: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 书 id */
+                book: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
     get_cache: {
         parameters: {
             query?: {
@@ -526,6 +648,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Book"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
+    import_batch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportBatchReq"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportBatchBody"];
                 };
             };
             400: {
@@ -654,6 +807,38 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
+    get_scan: {
+        parameters: {
+            query: {
+                /** @description 要扫的目录 */
+                dir: string;
+                /** @description 递归深度，默认 4 */
+                depth?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanBody"];
+                };
+            };
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
