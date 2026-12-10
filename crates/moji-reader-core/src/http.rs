@@ -38,6 +38,8 @@ pub type Shared = Arc<RwLock<ReaderState>>;
 pub struct ReaderState {
     pub shelf: Shelf,
     pub cache: Cache,
+    /// 书签（与书架同生命周期：删书时连带删）
+    pub bookmarks: Vec<crate::Bookmark>,
     /// 预取页数，来自 `moji.toml` 的 `cache.ahead_pages`。
     pub ahead_pages: u32,
     /// 缓存总上限，来自 `moji.toml` 的 `cache.max_bytes`。
@@ -75,6 +77,7 @@ impl Default for ReaderState {
         Self {
             shelf: Shelf::default(),
             cache: Cache::default(),
+            bookmarks: Vec::new(),
             ahead_pages: 5,
             max_bytes: 4 * 1024 * 1024 * 1024,
             frame_bytes: default_frame_bytes(),
@@ -95,6 +98,7 @@ impl std::fmt::Debug for ReaderState {
             .field("books", &self.shelf.books.len())
             .field("progress", &self.shelf.progress.len())
             .field("cache_pages", &self.cache.entries.len())
+            .field("bookmarks", &self.bookmarks.len())
             .field("ahead_pages", &self.ahead_pages)
             .field("max_bytes", &self.max_bytes)
             .finish_non_exhaustive()
@@ -106,6 +110,7 @@ impl ReaderState {
         Self {
             shelf: Shelf::default(),
             cache: Cache::default(),
+            bookmarks: Vec::new(),
             ahead_pages: cfg.cache.ahead_pages,
             max_bytes: cfg.cache.max_bytes,
             frame_bytes: cfg.swap.max_frame_bytes,
@@ -145,9 +150,11 @@ impl ReaderState {
     pub fn open(cfg: &crate::ReaderConfig, store: Store) -> Result<Self, ReaderError> {
         let shelf = store.load_shelf()?;
         let cache = store.load_cache()?;
+        let bookmarks = store.load_bookmarks()?;
         Ok(Self {
             shelf,
             cache,
+            bookmarks,
             ahead_pages: cfg.cache.ahead_pages,
             max_bytes: cfg.cache.max_bytes,
             frame_bytes: cfg.swap.max_frame_bytes,
@@ -170,6 +177,7 @@ impl ReaderState {
         let mut store = lock.lock().unwrap_or_else(|e| e.into_inner());
         store.sync_shelf(&self.shelf)?;
         store.sync_cache(&self.cache)?;
+        store.sync_bookmarks(&self.bookmarks)?;
         Ok(())
     }
 }
@@ -551,6 +559,126 @@ async fn get_scan(
     }))
 }
 
+/// 书签列表。
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BookmarksBody {
+    pub bookmarks: Vec<crate::Bookmark>,
+}
+
+/// `GET /api/reader/bookmarks` 的查询参数。
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::IntoParams))]
+pub struct BookmarksQuery {
+    /// 只列某本书的书签；不带就是全部
+    pub book: Option<String>,
+}
+
+/// 标一条书签的请求体。
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PutBookmark {
+    pub book: String,
+    pub page: u32,
+    /// 备注（可省，去首尾空白）
+    #[serde(default)]
+    pub note: String,
+}
+
+/// 备注长度上限：再长就该写成笔记文件，不该塞进书签里。
+const MAX_NOTE_CHARS: usize = 500;
+
+/// 列书签：按书过滤是可选的。
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/bookmarks", tag = "bookmark",
+    summary = "列书签（可只列一本书）",
+    params(BookmarksQuery),
+    responses((status = 200, body = BookmarksBody))))]
+async fn list_bookmarks(
+    State(st): State<Shared>,
+    Query(q): Query<BookmarksQuery>,
+) -> Result<Json<BookmarksBody>, ReaderError> {
+    let g = st.read().await;
+    let filter = match q.book.as_deref() {
+        Some(raw) => Some(parse_id(raw)?),
+        None => None,
+    };
+    let bookmarks = g
+        .bookmarks
+        .iter()
+        .filter(|bm| filter.as_ref().is_none_or(|id| &bm.book == id))
+        .cloned()
+        .collect();
+    Ok(Json(BookmarksBody { bookmarks }))
+}
+
+/// 标一条书签（重复标同一页是幂等覆盖，备注会被更新）。
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/bookmarks", tag = "bookmark",
+    summary = "标一条书签",
+    request_body = PutBookmark,
+    responses((status = 201, body = crate::Bookmark), (status = 404, body = ReaderError))))]
+async fn put_bookmark(
+    State(st): State<Shared>,
+    Json(body): Json<PutBookmark>,
+) -> Result<(StatusCode, Json<crate::Bookmark>), ReaderError> {
+    let id = parse_id(&body.book)?;
+    let note = body.note.trim();
+    if note.chars().count() > MAX_NOTE_CHARS {
+        return Err(ReaderError::Config(format!("备注最多 {MAX_NOTE_CHARS} 字")));
+    }
+    let mut g = st.write().await;
+    // 页码越界按「参数非法」拒掉，和进度、取页保持同一套判断
+    let book = g.shelf.get(&id)?;
+    if body.page == 0 || body.page > book.pages {
+        return Err(ReaderError::PageOutOfRange {
+            page: body.page,
+            pages: book.pages,
+        });
+    }
+    let now = now_secs();
+    let bm = crate::Bookmark {
+        book: id.clone(),
+        page: body.page,
+        note: note.to_string(),
+        // 已存在就保留最早的创建时间：它是「什么时候标的」，不是「最后一次改备注」
+        created_at: g
+            .bookmarks
+            .iter()
+            .find(|b| b.book == id && b.page == body.page)
+            .map(|b| b.created_at)
+            .unwrap_or(now),
+    };
+    match g
+        .bookmarks
+        .iter_mut()
+        .find(|b| b.book == id && b.page == body.page)
+    {
+        Some(slot) => *slot = bm.clone(),
+        None => g.bookmarks.push(bm.clone()),
+    }
+    g.persist()?;
+    Ok((StatusCode::CREATED, Json(bm)))
+}
+
+/// 去标。
+#[cfg_attr(feature = "openapi", utoipa::path(delete, path = "/api/reader/bookmarks/{book}/{page}", tag = "bookmark",
+    summary = "删一条书签",
+    params(("book" = String, Path, description = "书 id"), ("page" = u32, Path, description = "1 基页码")),
+    responses((status = 204, description = "已删除"), (status = 404, body = ReaderError))))]
+async fn delete_bookmark(
+    State(st): State<Shared>,
+    Path((book, page)): Path<(String, u32)>,
+) -> Result<StatusCode, ReaderError> {
+    let id = parse_id(&book)?;
+    let mut g = st.write().await;
+    let before = g.bookmarks.len();
+    g.bookmarks.retain(|b| !(b.book == id && b.page == page));
+    if g.bookmarks.len() == before {
+        return Err(ReaderError::Config(format!("第 {page} 页没有书签")));
+    }
+    g.persist()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// 改书名的请求体。
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -600,6 +728,9 @@ async fn delete_book(
         .map(|e| (e.book.clone(), e.page))
         .collect();
     g.cache.evict(&victims);
+    // 书签跟着书走：库里 FK 是 ON DELETE CASCADE，内存里也得同步删，
+    // 否则 persist 会把它们再插回去，撞上「书已不存在」的外键
+    g.bookmarks.retain(|b| b.book != id);
     // persist 里会做整表同步：库中这本书连同行/源路径/缓存账本一起消失
     g.persist()?;
     if let Some(home) = g.home.clone() {
@@ -1217,6 +1348,14 @@ pub fn router(state: Shared) -> Router {
         .route("/api/reader/import", post(import_book))
         .route("/api/reader/import/batch", post(import_batch))
         .route("/api/reader/scan", get(get_scan))
+        .route(
+            "/api/reader/bookmarks",
+            get(list_bookmarks).post(put_bookmark),
+        )
+        .route(
+            "/api/reader/bookmarks/{book}/{page}",
+            delete(delete_bookmark),
+        )
         .route(
             "/api/reader/book/{book}",
             delete(delete_book).patch(rename_book),
@@ -2142,6 +2281,154 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    /// 书签：标 → 列 → 幂等覆盖 → 越界拒绝 → 删 → 删书连带清 → 重启仍在。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn bookmarks_round_trip_and_cascade_on_delete() {
+        let home = tmp_home("bookmarks");
+        let app = app_with_store(&home);
+
+        for body in [
+            r#"{"id":"op","title":"海贼王 第01卷","pages":10,"kind":"comic"}"#,
+            r#"{"id":"bs","title":"Berserk","pages":5,"kind":"comic"}"#,
+        ] {
+            let (s, _) = call(&app, json_req("POST", "/api/reader/shelf", body)).await;
+            assert_eq!(s, StatusCode::NO_CONTENT);
+        }
+
+        // 标两条
+        for body in [
+            r#"{"book":"op","page":3,"note":" 第一次出场 "}"#,
+            r#"{"book":"bs","page":1}"#,
+        ] {
+            let (s, resp) = call(&app, json_req("POST", "/api/reader/bookmarks", body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{resp}");
+        }
+
+        // 全部 / 单本
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/bookmarks")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        let all: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(all["bookmarks"].as_array().expect("arr").len(), 2, "{body}");
+
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/bookmarks?book=op")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        let one: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let bms = one["bookmarks"].as_array().expect("arr");
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0]["note"], "第一次出场", "备注要去首尾空白");
+
+        // 同一页再标一次：不新增，备注更新，created_at 保留
+        let created = bms[0]["created_at"].as_i64().expect("created_at");
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/bookmarks",
+                r#"{"book":"op","page":3,"note":"改过了"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{body}");
+        let again: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(again["note"], "改过了");
+        assert_eq!(again["created_at"], created, "创建时间属于第一次标记");
+
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/bookmarks")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        let all: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(
+            all["bookmarks"].as_array().expect("arr").len(),
+            2,
+            "幂等覆盖不应多出一条"
+        );
+
+        // 越界页与不存在的书
+        let (s, _) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/bookmarks",
+                r#"{"book":"op","page":99}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/bookmarks",
+                r#"{"book":"ghost","page":1}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        // 重启后书签还在（落盘）
+        let app2 = app_with_store(&home);
+        let (_, body) = call(
+            &app2,
+            Request::get("/api/reader/bookmarks")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        let all: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(all["bookmarks"].as_array().expect("arr").len(), 2, "{body}");
+
+        // 删一条
+        let (s, _) = call(
+            &app2,
+            Request::delete("/api/reader/bookmarks/bs/1")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, _) = call(
+            &app2,
+            Request::delete("/api/reader/bookmarks/bs/1")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "重复删应当报错而不是静默成功");
+
+        // 删书 → 书签跟着走
+        let (s, body) = call(
+            &app2,
+            Request::delete("/api/reader/book/op")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+        let (_, body) = call(
+            &app2,
+            Request::get("/api/reader/bookmarks")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(body, r#"{"bookmarks":[]}"#, "{body}");
     }
 
     /// 改书名：只动 title，id 不变；空标题与不存在的书各自报错。

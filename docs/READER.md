@@ -233,6 +233,20 @@ POST 无令牌: 401       ← 安全门生效
 偏好按书存进 `localStorage`（`moji.view.<book>`）：日漫右翻、国漫左翻经常混着看，
 一个全局开关会一直拧来拧去。读不到存储（隐私模式）就退回默认值，不影响打开。
 
+## 书签
+
+`bookmarks(book, page)` 是主键，`note` 最长 500 字（再长就该写成笔记文件）。三件事值得记：
+
+- **幂等覆盖但保留 `created_at`**：再标同一页只是改备注，`created_at` 说的是「什么时候标的」，
+  不是「最后一次改备注」。前端拿它排「最近标的」不会因为改个字就跳位。
+- **删书要连带删内存里的书签**：库里是 `ON DELETE CASCADE`，但 `persist()` 的顺序是
+  书架 → 账本 → 书签，书架那步把 `books` 行删掉后，内存里的书签再插回去就撞外键
+  （`FOREIGN KEY constraint failed`）。所以 `delete_book` 处理器里必须先 `retain` 掉内存书签。
+- **`user_version` 2 → 3**：`migrate()` 是「version < 当前版本就整段 `CREATE TABLE IF NOT EXISTS`」，
+  老库升级时只补新表，不需要单独的迁移步骤。
+
+阅读器里：工具条上的书签按钮切换**当前页**；页面下方的 `p.N` 条点一下跳页、点 ✕ 删除。
+
 ## 系列分组（按书名推导，不动 schema）
 
 「第01卷、第02卷…」在书架里应该是一排卷而不是十几张互不相干的卡片。
@@ -263,6 +277,7 @@ POST 无令牌: 401       ← 安全门生效
 | --- | --- | --- |
 | 扫目录 | `GET /api/reader/scan?dir=&depth=` | 递归找 `.cbz`/`.zip`，**每个都真打开一次数页数**；跳过隐藏目录、`__MACOSX`、打不开或没有图片的包 |
 | 批量导入 | `POST /api/reader/import/batch {"paths": [...]}` | 逐条回执：一本坏包不影响其余；上限 200 本 |
+| 书签 | `GET /api/reader/bookmarks?book=`、`POST /api/reader/bookmarks {book,page,note?}`、`DELETE /api/reader/bookmarks/{book}/{page}` | 同一页重复标是幂等覆盖（**保留最早的 created_at**）；页码越界 400、未知书 404；删书连带删书签 |
 | 改名 | `PATCH /api/reader/book/{id} {"title": "..."}` | id 不动（进度与缓存都挂在 id 上）；改了名就按新名字重新归组 |
 | 删除 | `DELETE /api/reader/book/{id}` | 书架 / 进度 / 缓存账本 / 缓存文件一起清，**源文件不动** |
 

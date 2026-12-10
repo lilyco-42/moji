@@ -20,7 +20,7 @@ use crate::{Book, Cache, CacheEntry, Kind, Progress, ReaderError, Shelf};
 
 /// 当前 schema 版本。改动表结构时 +1，并在 [`Store::migrate`] 里补迁移分支。
 /// 2：加 `book_sources`（CBZ 源文件路径）。老库直接补表，不减不删，向前兼容。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// 一个已打开的书架数据库。
 pub struct Store {
@@ -86,6 +86,14 @@ impl Store {
                      PRIMARY KEY (book, page)
                  );
                  CREATE INDEX IF NOT EXISTS idx_cache_lru ON cache_entries(last_used);
+                 CREATE TABLE IF NOT EXISTS bookmarks (
+                     book       TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                     page       INTEGER NOT NULL CHECK (page > 0),
+                     note       TEXT NOT NULL DEFAULT '',
+                     created_at INTEGER NOT NULL,
+                     PRIMARY KEY (book, page)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book);
                  CREATE TABLE IF NOT EXISTS book_sources (
                      book TEXT PRIMARY KEY NOT NULL REFERENCES books(id) ON DELETE CASCADE,
                      path TEXT NOT NULL
@@ -313,6 +321,96 @@ impl Store {
     }
 
     /// 删一本书（进度与缓存账本按外键级联删除）。
+    /// 落一条书签。同一页重复标就是覆盖（幂等，`created_at` 保留最早那次）。
+    pub fn put_bookmark(&self, bm: &crate::Bookmark) -> Result<(), ReaderError> {
+        self.conn
+            .execute(
+                "INSERT INTO bookmarks (book, page, note, created_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(book, page) DO UPDATE SET note = excluded.note",
+                rusqlite::params![bm.book.as_str(), bm.page, bm.note, bm.created_at],
+            )
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    /// 删一条书签；本来就没有返回 false。
+    pub fn remove_bookmark(&self, book: &Id, page: u32) -> Result<bool, ReaderError> {
+        let n = self
+            .conn
+            .execute(
+                "DELETE FROM bookmarks WHERE book = ?1 AND page = ?2",
+                rusqlite::params![book.as_str(), page],
+            )
+            .map_err(storage)?;
+        Ok(n > 0)
+    }
+
+    /// 读回全部书签（按书、页排序）。
+    pub fn load_bookmarks(&self) -> Result<Vec<crate::Bookmark>, ReaderError> {
+        let mut st = self
+            .conn
+            .prepare("SELECT book, page, note, created_at FROM bookmarks ORDER BY book, page")
+            .map_err(storage)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(storage)?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (book, page, note, created_at) = row.map_err(storage)?;
+            out.push(crate::Bookmark {
+                book: Id::new(book).map_err(storage)?,
+                page,
+                note,
+                created_at,
+            });
+        }
+        Ok(out)
+    }
+
+    /// 把内存态的书签整表同步进库：只按内存里的集合增删，不做逐条比对。
+    pub fn sync_bookmarks(&mut self, bookmarks: &[crate::Bookmark]) -> Result<(), ReaderError> {
+        let tx = self.conn.transaction().map_err(storage)?;
+        {
+            let mut up = tx
+                .prepare(
+                    "INSERT INTO bookmarks (book, page, note, created_at) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT(book, page) DO UPDATE SET note = ?3, created_at = ?4",
+                )
+                .map_err(storage)?;
+            for bm in bookmarks {
+                up.execute(rusqlite::params![
+                    bm.book.as_str(),
+                    bm.page,
+                    bm.note,
+                    bm.created_at
+                ])
+                .map_err(storage)?;
+            }
+            let mut del = tx
+                .prepare(
+                    "DELETE FROM bookmarks WHERE (book, page) NOT IN (
+                         SELECT json_extract(value, '$.book'), json_extract(value, '$.page')
+                         FROM json_each(?1))",
+                )
+                .map_err(storage)?;
+            let payload: Vec<String> = bookmarks
+                .iter()
+                .map(|bm| format!(r#"{{"book":"{}","page":{}}}"#, bm.book.as_str(), bm.page))
+                .collect();
+            del.execute(rusqlite::params![format!("[{}]", payload.join(","))])
+                .map_err(storage)?;
+        }
+        tx.commit().map_err(storage)?;
+        Ok(())
+    }
+
     /// 只改书名（id/pages/kind 都不动）。
     pub fn rename_book(&self, book: &Id, title: &str) -> Result<bool, ReaderError> {
         let n = self
@@ -499,7 +597,10 @@ mod tests {
                 |r| r.get(0),
             )
             .expect("数表");
-        assert_eq!(n, 4, "books / progress / cache_entries / book_sources");
+        assert_eq!(
+            n, 5,
+            "books / progress / cache_entries / bookmarks / book_sources"
+        );
     }
 
     #[test]

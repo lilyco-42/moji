@@ -4,7 +4,8 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  Bookmark,
+  Bookmark as BookmarkIcon,
+  BookmarkX,
   CloudDownload,
   Columns2,
   Expand,
@@ -37,6 +38,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/lib/i18n";
 import {
   addBook,
+  addBookmark,
+  fetchBookmarks,
   fetchCache,
   fetchPrefetch,
   fetchEnv,
@@ -46,9 +49,11 @@ import {
   renameBook,
   pageUrl,
   removeBook,
+  removeBookmark,
   saveProgress,
   scanDir,
   type Book,
+  type Bookmark,
   type CacheBody,
   type EnvBody,
   type ScanEntry,
@@ -481,7 +486,7 @@ function BookCard({
                 <Trash2 className="size-3.5" />
               </Button>
             <Button size="sm" variant="secondary" onClick={onOpen}>
-              <Bookmark className="size-3.5" />
+              <BookmarkIcon className="size-3.5" />
               {page > 0 ? t("moji.read") : t("moji.start")}
             </Button>
           </div>
@@ -631,6 +636,7 @@ function Reader({
   }, [book.id, double, dir, fitWidth]);
   // 一页取不到（没源文件/解压失败）就回落成页码占位；换页再试一次。
   const [broken, setBroken] = React.useState(false);
+  const [marks, setMarks] = React.useState<Bookmark[]>([]);
 
   /** 翻页：先动 UI，再落盘——卡住的是网络，不该是阅读手感 */
   const goto = React.useCallback(
@@ -647,6 +653,37 @@ function Reader({
     },
     [book.id, book.pages, page, onProgress, t],
   );
+
+  // 书签随书加载；翻页不重拉（书签只在用户增删时变），省一次请求
+  React.useEffect(() => {
+    let alive = true;
+    void fetchBookmarks(book.id)
+      .then((list) => {
+        if (alive) setMarks(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [book.id]);
+
+  const marked = marks.some((m) => m.page === page);
+
+  const toggleMark = async () => {
+    try {
+      if (marked) {
+        await removeBookmark(book.id, page);
+        setMarks((prev) => prev.filter((m) => m.page !== page));
+        toast.success(t("moji.bookmarkGone", { n: page }));
+      } else {
+        const bm = await addBookmark(book.id, page);
+        setMarks((prev) => [...prev.filter((m) => m.page !== page), bm].sort((a, b) => a.page - b.page));
+        toast.success(t("moji.bookmark"));
+      }
+    } catch (err) {
+      toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+    }
+  };
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -700,6 +737,15 @@ function Reader({
           ) : null}
         </div>
         <div className="flex items-center gap-2">
+          <Button
+            size="sm"
+            variant={marked ? "secondary" : "outline"}
+            onClick={() => void toggleMark()}
+            title={marked ? t("moji.bookmarkOn") : t("moji.bookmarkAdd")}
+            aria-pressed={marked}
+          >
+            {marked ? <BookmarkX className="size-4" /> : <BookmarkIcon className="size-4" />}
+          </Button>
           <Input
             value={jump}
             onChange={(e) => setJump(e.target.value.replace(/\D/g, ""))}
@@ -806,6 +852,43 @@ function Reader({
           </Button>
         </CardContent>
       </Card>
+
+      {marks.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-muted-foreground">{t("moji.bookmark")}</span>
+          {marks.map((m) => (
+            <button
+              key={m.page}
+              type="button"
+              onClick={() => goto(m.page)}
+              className={cn(
+                "group flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] tabular-nums",
+                m.page === page ? "border-primary/60 bg-primary/10" : "hover:bg-muted",
+              )}
+              title={m.note || t("moji.bookmark")}
+            >
+              p.{m.page}
+              <BookmarkX
+                className="size-3.5 shrink-0 text-muted-foreground hover:text-foreground"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void (async () => {
+                    try {
+                      await removeBookmark(book.id, m.page);
+                      setMarks((prev) => prev.filter((x) => x.page !== m.page));
+                      toast.success(t("moji.bookmarkGone", { n: m.page }));
+                    } catch (err) {
+                      toast.error(
+                        t("moji.err", { msg: err instanceof Error ? err.message : String(err) }),
+                      );
+                    }
+                  })();
+                }}
+              />
+            </button>
+          ))}
+        </div>
+      ) : null}
 
       {prefetched.length > 0 ? (
         <p className="text-[11px] text-muted-foreground">
