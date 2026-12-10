@@ -1,0 +1,1709 @@
+//! 本机 HTTP 路由：`/api/reader/*`。
+//!
+//! 只暴露阅读器自己需要的东西（书架、进度、缓存账本），不碰文件、不碰网络。
+//! 真正的页字节由平台层按 `CacheEntry` 去取，这里只记账。
+
+use std::path::{Path as FsPath, PathBuf};
+use std::sync::Arc;
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use tokio::sync::RwLock;
+
+use crate::library;
+use crate::{Book, Cache, CacheEntry, Kind, Progress, ReaderError, Shelf};
+use kuake_protocol::Id;
+
+#[cfg(feature = "sqlite")]
+use crate::store::Store;
+#[cfg(feature = "sqlite")]
+use std::sync::Mutex as StdMutex;
+
+/// 路由共享状态。一把读写锁就够：书架/进度/缓存都是小对象，锁竞争不是瓶颈。
+pub type Shared = Arc<RwLock<ReaderState>>;
+
+/// 阅读器运行时状态：内存模型是唯一真相，`store` 只是它的持久化副本。
+///
+/// 内存态在前、落盘在后：所有写入先过内存模型的校验（越界/非法转移），
+/// 校验通过才落到库；反过来会出现「库里存着非法页码」的脏数据。
+/// 阅读器的运行时状态（内存账本 + 可选落盘 + P2P 会话）。
+///
+/// 字段数超过 4 是刻意的例外：这是一个**状态容器**，每个字段对应一条独立能力
+/// （书架 / 缓存 / 预取 / 上限 / 目录 / 库 / 交换），拆成子结构只会让每个 handler
+/// 多跳一层 `state.catalog.shelf`。领域类型仍然守 ≤4。
+pub struct ReaderState {
+    pub shelf: Shelf,
+    pub cache: Cache,
+    /// 预取页数，来自 `moji.toml` 的 `cache.ahead_pages`。
+    pub ahead_pages: u32,
+    /// 缓存总上限，来自 `moji.toml` 的 `cache.max_bytes`。
+    pub max_bytes: u64,
+    /// P2P 单帧上限，来自 `moji.toml` 的 `swap.max_frame_bytes`。
+    pub frame_bytes: usize,
+    /// 可选的库目录：页缓存落盘（`pages/`）与源文件查找都以它为根。
+    /// 没设就只能读内存账本，取页会明确报错而不是瞎猜路径。
+    pub home: Option<PathBuf>,
+    /// 可选落盘。`sqlite` feature 下可在启动时挂一个库；不挂就是纯内存（测试/临时会话）。
+    #[cfg(feature = "sqlite")]
+    pub store: Option<StdMutex<Store>>,
+    /// P2P 网络参数（绑哪个地址、问哪些 STUN）。
+    #[cfg(feature = "p2p")]
+    pub swap_net: crate::SwapNet,
+    /// P2P 换页会话（手动信令：两端各自把 offer/answer 文本递给对方）。
+    #[cfg(feature = "p2p")]
+    pub swap: SwapRuntime,
+}
+
+impl Default for ReaderState {
+    fn default() -> Self {
+        Self {
+            shelf: Shelf::default(),
+            cache: Cache::default(),
+            ahead_pages: 5,
+            max_bytes: 4 * 1024 * 1024 * 1024,
+            frame_bytes: crate::p2p::DEFAULT_MAX_FRAME,
+            home: None,
+            #[cfg(feature = "sqlite")]
+            store: None,
+            #[cfg(feature = "p2p")]
+            swap_net: crate::SwapNet::default(),
+            #[cfg(feature = "p2p")]
+            swap: SwapRuntime::default(),
+        }
+    }
+}
+
+impl std::fmt::Debug for ReaderState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReaderState")
+            .field("books", &self.shelf.books.len())
+            .field("progress", &self.shelf.progress.len())
+            .field("cache_pages", &self.cache.entries.len())
+            .field("ahead_pages", &self.ahead_pages)
+            .field("max_bytes", &self.max_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReaderState {
+    pub fn from_config(cfg: &crate::ReaderConfig) -> Self {
+        Self {
+            shelf: Shelf::default(),
+            cache: Cache::default(),
+            ahead_pages: cfg.cache.ahead_pages,
+            max_bytes: cfg.cache.max_bytes,
+            frame_bytes: cfg.swap.max_frame_bytes,
+            home: None,
+            #[cfg(feature = "sqlite")]
+            store: None,
+            #[cfg(feature = "p2p")]
+            swap_net: crate::SwapNet::from_policy(&cfg.swap),
+            #[cfg(feature = "p2p")]
+            swap: SwapRuntime::default(),
+        }
+    }
+
+    /// 指定库目录（页缓存与源文件都相对它解析）。由宿主在构造 router 前调用。
+    pub fn with_home(mut self, home: impl Into<PathBuf>) -> Self {
+        self.home = Some(home.into());
+        self
+    }
+
+    /// 这本书的源文件（CBZ）。没有 sqlite 就没有源文件概念，一律 None。
+    fn source_path(&self, book: &Id) -> Result<Option<PathBuf>, ReaderError> {
+        #[cfg(feature = "sqlite")]
+        {
+            if let Some(store) = self.store.as_ref() {
+                let store = store
+                    .lock()
+                    .map_err(|_| ReaderError::Storage("store 锁中毒".into()))?;
+                return store.source_of(book);
+            }
+        }
+        let _ = book;
+        Ok(None)
+    }
+
+    /// 带着库启动：先把库里的书架与账本读进内存，之后每次写入同步回库。
+    #[cfg(feature = "sqlite")]
+    pub fn open(cfg: &crate::ReaderConfig, store: Store) -> Result<Self, ReaderError> {
+        let shelf = store.load_shelf()?;
+        let cache = store.load_cache()?;
+        Ok(Self {
+            shelf,
+            cache,
+            ahead_pages: cfg.cache.ahead_pages,
+            max_bytes: cfg.cache.max_bytes,
+            frame_bytes: cfg.swap.max_frame_bytes,
+            home: None,
+            store: Some(StdMutex::new(store)),
+            #[cfg(feature = "p2p")]
+            swap_net: crate::SwapNet::from_policy(&cfg.swap),
+            #[cfg(feature = "p2p")]
+            swap: SwapRuntime::default(),
+        })
+    }
+
+    /// 把当前内存态刷进库。没挂库时是空操作。
+    #[cfg(feature = "sqlite")]
+    pub fn persist(&self) -> Result<(), ReaderError> {
+        let Some(lock) = &self.store else {
+            return Ok(());
+        };
+        // 毒锁不该让整个请求失败：取出内层继续用，数据仍在。
+        let mut store = lock.lock().unwrap_or_else(|e| e.into_inner());
+        store.sync_shelf(&self.shelf)?;
+        store.sync_cache(&self.cache)?;
+        Ok(())
+    }
+}
+
+/// 错误 → HTTP 状态码。未知书籍是 404，参数非法是 400，其余算 500。
+impl IntoResponse for ReaderError {
+    fn into_response(self) -> Response {
+        let status = match &self {
+            ReaderError::UnknownBook(_) => StatusCode::NOT_FOUND,
+            ReaderError::PageOutOfRange { .. }
+            | ReaderError::Config(_)
+            | ReaderError::BadTransition { .. }
+            | ReaderError::RoomFull(_) => StatusCode::BAD_REQUEST,
+            // 落盘失败是服务端问题，不是调用方写错了请求。
+            ReaderError::Storage(_) | ReaderError::Io(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            // Range：页码/取值不合法，属于调用方的问题。
+            ReaderError::Range(_) => StatusCode::BAD_REQUEST,
+        };
+        (
+            status,
+            Json(ErrBody {
+                error: self.to_string(),
+            }),
+        )
+            .into_response()
+    }
+}
+
+#[derive(Serialize)]
+struct ErrBody {
+    error: String,
+}
+
+/// 新增/更新一本书。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PutBook {
+    pub id: String,
+    pub title: String,
+    pub pages: u32,
+    pub kind: Kind,
+}
+
+/// 记录进度。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PutProgress {
+    pub book: String,
+    pub page: u32,
+}
+
+/// 查询单个字段的通用参数。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BookQuery {
+    pub book: String,
+    #[serde(default)]
+    pub page: u32,
+}
+
+/// 缓存查询：带 `book` 看单本明细，不带就看全库聚合。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CacheQuery {
+    #[serde(default)]
+    pub book: Option<String>,
+}
+
+/// 书架响应：书 + 进度（两段一起给，前端一次渲染完）。
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct BooksBody {
+    pub books: Vec<Book>,
+    pub progress: Vec<crate::Progress>,
+}
+
+/// 缓存账本响应（单本明细或全库聚合，字段相同）。
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct CacheBody {
+    pub pages: u32,
+    pub total: u32,
+    pub offline: bool,
+    pub used_bytes: u64,
+    pub max_bytes: u64,
+}
+
+/// 预取计划：本次建议预取的页码。
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PrefetchBody {
+    pub pages: Vec<u32>,
+}
+
+/// 运行环境：让界面能给出「这台机器上真实可用的」导入路径示例。
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct EnvBody {
+    /// `linux` / `windows` / `macos` / `android` / `ios` / `ohos`
+    pub platform: String,
+    /// 阅读器库目录（书架库、页缓存、CBZ 都相对它解析）；没配时为空串
+    pub home: String,
+    /// 导入路径示例：`<home>/onepiece.cbz`
+    pub import_example: String,
+}
+
+/// 单本书的续读位置。
+#[derive(Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ProgressBody {
+    pub book: Id,
+    pub page: u32,
+}
+
+fn parse_id(raw: &str) -> Result<Id, ReaderError> {
+    Id::new(raw).map_err(|e| ReaderError::Config(format!("id 非法：{e}")))
+}
+
+// ------------------------------------------------------------ CBZ 与真页
+
+/// 导入一个 CBZ：扫出页数、登记书、记住源路径。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ImportReq {
+    pub path: String,
+}
+
+/// 取页参数（1 基页码，和书架/进度同一口径）。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PageQuery {
+    pub book: String,
+    pub page: u32,
+}
+
+/// 认得的扩展名，按常见度排：命中缓存文件时按这个顺序找。
+const PAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "avif", "bmp"];
+
+fn ext_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/avif" => "avif",
+        "image/bmp" => "bmp",
+        _ => "jpg",
+    }
+}
+
+/// 缓存目录里找这一页（扩展名未知，逐个试）。
+fn find_cached(home: &FsPath, book: &Id, page: u32) -> Option<PathBuf> {
+    PAGE_EXTS
+        .iter()
+        .map(|ext| library::page_cache_path(home, book.as_str(), page, ext))
+        .find(|p| p.is_file())
+}
+
+fn bytes_response(bytes: Vec<u8>, mime: &str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            // 页内容由页码 + 源包决定，源包换了同一 URL 就该变；用 no-cache 让壳每次校验。
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/import", tag = "library",
+    summary = "导入 CBZ（扫页数 + 记源路径）",
+    request_body = ImportReq,
+    responses((status = 200, body = Book), (status = 400, body = ReaderError))))]
+async fn import_book(
+    State(st): State<Shared>,
+    Json(req): Json<ImportReq>,
+) -> Result<Json<Book>, ReaderError> {
+    let raw = req.path.trim();
+    if raw.is_empty() {
+        return Err(ReaderError::Config("path 不能为空".into()));
+    }
+    let path = PathBuf::from(raw);
+    let pages = library::scan(&path)?;
+    let (id_raw, title) = library::book_id_from_path(&path);
+    let id = Id::new(&id_raw).map_err(|e| ReaderError::Config(format!("书名转 id 失败：{e}")))?;
+    let book = Book {
+        id: id.clone(),
+        title,
+        pages: pages.len() as u32,
+        kind: Kind::Comic,
+    };
+
+    let mut st = st.write().await;
+    let existed = st.shelf.get(&id).is_ok();
+    st.shelf.add(book.clone());
+    // 先落书，再写源路径：`book_sources.book` 有外键指向 `books.id`，
+    // 顺序反了就是 FOREIGN KEY constraint failed。
+    st.persist()?;
+    #[cfg(feature = "sqlite")]
+    if let Some(store) = st.store.as_ref() {
+        store
+            .lock()
+            .map_err(|_| ReaderError::Storage("store 锁中毒".into()))?
+            .set_source(&id, &path)?;
+    }
+    // 重新导入同一本：页数可能变了，把超出新页数的缓存账本与文件一起清掉，避免「读到不存在的页」。
+    if existed {
+        let stale: Vec<(Id, u32)> = st
+            .cache
+            .entries
+            .iter()
+            .filter(|e| e.book == id && e.page > book.pages)
+            .map(|e| (e.book.clone(), e.page))
+            .collect();
+        if !stale.is_empty() {
+            st.cache.evict(&stale);
+            st.persist()?;
+            if let Some(home) = st.home.clone() {
+                for (b, p) in stale {
+                    if let Some(f) = find_cached(&home, &b, p) {
+                        let _ = std::fs::remove_file(f);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Json(book))
+}
+
+/// 取一页真字节：先看缓存文件（离线可读），没有再回源包解压。
+///
+/// 回源时会**按真实字节数记账**——占位字节只存在于前端预取，真读过一次之后账本就是真的。
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/page", tag = "library",
+    summary = "取一页图像（image/png 等原字节）",
+    params(("book" = String, Query, description = "书 id"), ("page" = u32, Query, description = "1 基页码")),
+    responses((status = 200, description = "图像字节", content_type = "image/png"), (status = 404, body = ReaderError))))]
+async fn get_page(
+    State(st): State<Shared>,
+    Query(q): Query<PageQuery>,
+) -> Result<Response, ReaderError> {
+    let id = parse_id(&q.book)?;
+    let (home, source, total) = {
+        let g = st.read().await;
+        let book = g.shelf.get(&id)?;
+        (g.home.clone(), g.source_path(&id)?, book.pages)
+    };
+    if q.page == 0 || q.page > total {
+        return Err(ReaderError::PageOutOfRange {
+            page: q.page,
+            pages: total,
+        });
+    }
+    let home =
+        home.ok_or_else(|| ReaderError::Config("未配置库目录（home），取页无处落盘".into()))?;
+
+    if let Some(hit) = find_cached(&home, &id, q.page) {
+        let bytes = std::fs::read(&hit)
+            .map_err(|e| ReaderError::Io(format!("读缓存 {} 失败：{e}", hit.display())))?;
+        let mime = library::mime_of(&hit.to_string_lossy());
+        let mut g = st.write().await;
+        // 读到缓存就是「最近使用」，不 touch 的话 LRU 会把正在读的这页当垃圾清掉。
+        g.cache.touch(&id, q.page, now_secs());
+        g.persist()?;
+        return Ok(bytes_response(bytes, mime));
+    }
+
+    let source = source.ok_or_else(|| {
+        ReaderError::UnknownBook(format!(
+            "{} 没有源文件（先 POST /api/reader/import 导入 CBZ）",
+            id.as_str()
+        ))
+    })?;
+    let (bytes, mime) = library::read_page(&source, q.page - 1)?;
+    let size = bytes.len() as u64;
+    let target = library::page_cache_path(&home, id.as_str(), q.page, ext_for_mime(mime));
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| ReaderError::Io(format!("建缓存目录失败：{e}")))?;
+    }
+    std::fs::write(&target, &bytes)
+        .map_err(|e| ReaderError::Io(format!("写缓存 {} 失败：{e}", target.display())))?;
+
+    let evicted = {
+        let mut g = st.write().await;
+        g.cache.put(CacheEntry {
+            book: id.clone(),
+            page: q.page,
+            bytes: size,
+            last_used: now_secs(),
+        });
+        let plan = g.cache.plan_evict(g.max_bytes);
+        g.cache.evict(&plan);
+        g.persist()?;
+        plan
+    };
+    for (book, page) in evicted {
+        // 账本说不留了，文件也得跟着走——否则磁盘只涨不跌。
+        if let Some(f) = find_cached(&home, &book, page) {
+            let _ = std::fs::remove_file(f);
+        }
+    }
+    Ok(bytes_response(bytes, mime))
+}
+
+/// OPDS 目录：给 Moon+/KOReader 之类第三方阅读器当书源。
+///
+/// 只做最小可用的 Atom：每本书一个 entry，acquisition 指向第一页；
+/// 真实分页交给客户端自己按 `page` 参数翻（OPDS 1.2 的分页扩展这里用不上）。
+/// OpenAPI 3.1 契约 JSON。前端 `openapi-typescript` 直接吃它。
+#[cfg(feature = "openapi")]
+#[cfg_attr(
+    feature = "openapi",
+    utoipa::path(
+        get,
+        path = "/openapi.json",
+        tag = "meta",
+        summary = "OpenAPI 3.1 契约",
+        responses((status = 200, description = "契约 JSON", content_type = "application/json"))
+    )
+)]
+async fn get_openapi() -> impl IntoResponse {
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )],
+        crate::openapi::json(),
+    )
+}
+
+/// 运行环境。界面拿它替换掉写死的桌面路径示例。
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/env", tag = "meta",
+    summary = "运行环境（平台 + 库目录 + 导入示例路径）",
+    responses((status = 200, body = EnvBody))))]
+async fn get_env(State(st): State<Shared>) -> Json<EnvBody> {
+    let st = st.read().await;
+    let home = st
+        .home
+        .as_ref()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+    Json(EnvBody {
+        platform: std::env::consts::OS.to_string(),
+        import_example: if home.is_empty() {
+            "onepiece.cbz".to_string()
+        } else {
+            format!("{home}/onepiece.cbz")
+        },
+        home,
+    })
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/opds", tag = "library",
+    summary = "OPDS 1.2 目录（给第三方阅读器）",
+    responses((status = 200, description = "Atom XML", content_type = "application/atom+xml;profile=opds-catalog"))))]
+async fn get_opds(State(st): State<Shared>) -> Response {
+    let g = st.read().await;
+    // 没读过就按「刚刚知道这本书」算，别让客户端看到 1970 的更新时间。
+    let now = now_secs();
+    let mut entries = String::new();
+    for book in &g.shelf.books {
+        let updated = g
+            .shelf
+            .progress
+            .iter()
+            .find(|p: &&Progress| p.book == book.id)
+            .map(|p| p.updated_at)
+            .unwrap_or(now);
+        let id = xml_escape(book.id.as_str());
+        entries.push_str(&format!(
+            concat!(
+                "  <entry>\n",
+                "    <title>{title}</title>\n",
+                "    <id>urn:moji:{id}</id>\n",
+                "    <updated>{stamp}</updated>\n",
+                "    <author><name>moji</name></author>\n",
+                "    <link rel=\"http://opds-spec.org/acquisition\" type=\"image/jpeg\" ",
+                "href=\"/api/reader/page?book={id}&amp;page=1\"/>\n",
+                "    <link rel=\"http://opds-spec.org/image\" type=\"image/jpeg\" ",
+                "href=\"/api/reader/page?book={id}&amp;page=1\"/>\n",
+                "  </entry>\n"
+            ),
+            title = xml_escape(&book.title),
+            id = id,
+            stamp = rfc3339(updated),
+        ));
+    }
+    let body = format!(
+        concat!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n",
+            "<feed xmlns=\"http://www.w3.org/2005/Atom\" ",
+            "xmlns:opds=\"http://opds-spec.org/2010/catalog\">\n",
+            "  <title>moji 书架</title>\n",
+            "  <id>urn:moji:shelf</id>\n",
+            "  <updated>{stamp}</updated>\n",
+            "  <link rel=\"self\" href=\"/opds\" ",
+            "type=\"application/atom+xml;profile=opds-catalog\"/>\n",
+            "{entries}</feed>\n"
+        ),
+        stamp = rfc3339(now_secs()),
+        entries = entries,
+    );
+    let ct = "application/atom+xml;profile=opds-catalog".to_string();
+    ([(header::CONTENT_TYPE, ct)], body).into_response()
+}
+
+/// 秒级 Unix 时间 → RFC3339（不引 chrono，手算就够：只需要 UTC 日期）。
+fn rfc3339(secs: i64) -> String {
+    if secs <= 0 {
+        return "1970-01-01T00:00:00Z".to_string();
+    }
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let (y, m, d) = civil_from_days(days);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    )
+}
+
+/// 1970-01-01 起的天数 → 公历年月日（Howard Hinnant 的 civil_from_days）。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn xml_escape(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// P2P 换页（feature = "p2p"）
+//
+// 信令是「手动」的：A 生成 offer，B 拿 offer 换出 answer，A 再吃回 answer。
+// 两段文本怎么传（复制粘贴 / kuake:// 深链 / 二维码）由外壳决定，后端不假设网络。
+// 连接建立后，`GET /api/reader/swap/state` 每次被轮询都会驱动一次 socket，
+// 顺带自动应答对端的取页请求 —— 前端本来就在轮询缓存与进度，多这一个不额外开线程。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/// 换页会话的运行时状态。
+#[cfg(feature = "p2p")]
+#[derive(Default)]
+pub struct SwapRuntime {
+    peer: Option<crate::p2p::Peer>,
+    assembler: crate::p2p::FrameAssembler,
+    /// 已收到的整页（同时已落盘、已记账）
+    pub inbox: Vec<SwapItem>,
+    pub log: Vec<String>,
+    /// 我们替对端取过多少页
+    pub served: u32,
+    /// 对端向我们要过多少页
+    pub wants: u32,
+    /// 通道是否已打开（`Connected` 只代表 ICE/DTLS 通了，SCTP 还要再握一次）
+    pub channel_open: bool,
+}
+
+/// 收到的一页。
+#[cfg(feature = "p2p")]
+#[derive(Debug, Clone, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SwapItem {
+    pub book: String,
+    pub page: u32,
+    pub mime: String,
+    pub bytes: usize,
+}
+
+#[cfg(feature = "p2p")]
+#[derive(serde::Deserialize, serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SwapSdp {
+    pub sdp: String,
+}
+
+#[cfg(feature = "p2p")]
+#[derive(serde::Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SwapWant {
+    pub book: String,
+    pub page: u32,
+}
+
+#[cfg(feature = "p2p")]
+#[derive(serde::Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct SwapStateView {
+    pub connected: bool,
+    pub channel: bool,
+    pub wants: u32,
+    pub served: u32,
+    pub inbox: Vec<SwapItem>,
+    pub log: Vec<String>,
+}
+
+#[cfg(feature = "p2p")]
+impl ReaderState {
+    /// 驱动一次：收包、处理事件、把对端的取页请求答掉。
+    ///
+    /// 把 peer 临时取出再放回，避免「持有 &mut self.swap.peer 同时又要用 self.shelf」
+    /// 这种自相矛盾的借用。
+    fn pump_swap(&mut self) {
+        let Some(mut peer) = self.swap.peer.take() else {
+            return;
+        };
+
+        let events = match peer.drive() {
+            Ok(events) => events,
+            Err(err) => {
+                self.swap.log.push(format!("驱动失败：{err}"));
+                self.swap.peer = Some(peer);
+                return;
+            }
+        };
+
+        let mut wants: Vec<(String, u32)> = Vec::new();
+        for event in events {
+            match event {
+                crate::p2p::P2pEvent::Connected => self.swap.log.push("已连上对端".into()),
+                crate::p2p::P2pEvent::ChannelOpen => {
+                    self.swap.channel_open = true;
+                    self.swap.log.push("换页通道已打开".into());
+                }
+                crate::p2p::P2pEvent::Disconnected => self.swap.log.push("对端断开".into()),
+                crate::p2p::P2pEvent::Text(text) => {
+                    match serde_json::from_str::<crate::p2p::SwapMsg>(&text) {
+                        Ok(crate::p2p::SwapMsg::Want { book, page }) => {
+                            self.swap.wants += 1;
+                            wants.push((book, page));
+                        }
+                        Ok(msg @ crate::p2p::SwapMsg::Page { .. }) => {
+                            // 页头先进组装器：后面的二进制帧要靠它知道书/页号与 MIME
+                            self.swap.assembler.push(Some(&msg), None);
+                        }
+                        Ok(crate::p2p::SwapMsg::Bye) => self.swap.log.push("对端说再见".into()),
+                        Ok(other) => self.swap.log.push(format!("收到业务消息：{other:?}")),
+                        Err(_) => self.swap.log.push(format!("收到非 JSON 文本：{text}")),
+                    }
+                }
+                crate::p2p::P2pEvent::Binary(bytes) => {
+                    if let Some((mime, page)) = self.swap.assembler.push(None, Some(&bytes)) {
+                        self.accept_page_bytes(&mime, &page);
+                    }
+                }
+            }
+        }
+
+        // 应答取页请求：从本地 CBZ 解一页发回去
+        for (book, page) in wants {
+            match self.serve_one(&mut peer, &book, page) {
+                Ok(sent) => {
+                    self.swap.served += 1;
+                    self.swap
+                        .log
+                        .push(format!("已发送 {book} 第 {page} 页（{sent} 字节）"));
+                }
+                Err(err) => {
+                    self.swap
+                        .log
+                        .push(format!("{book} 第 {page} 页发不出去：{err}"));
+                    let miss = crate::p2p::SwapMsg::Miss {
+                        book,
+                        page,
+                        reason: err.to_string(),
+                    };
+                    let _ = peer.send_msg(&miss);
+                }
+            }
+        }
+
+        self.swap.peer = Some(peer);
+    }
+
+    /// 读本地页并推给对端。
+    ///
+    /// peer 由调用方传进来：`pump_swap` 已经把 peer 从 `self.swap` 里取出来了，
+    /// 这里再去 `self.swap.peer` 找只会找到 `None`。
+    fn serve_one(
+        &mut self,
+        peer: &mut crate::p2p::Peer,
+        book: &str,
+        page: u32,
+    ) -> Result<usize, ReaderError> {
+        let id = Id::new(book).map_err(|e| ReaderError::Config(format!("书 id 非法：{e}")))?;
+        let Some(path) = self.source_path(&id)? else {
+            return Err(ReaderError::Config("这本书没有本地源文件".into()));
+        };
+        let index = page.saturating_sub(1);
+        let (bytes, mime) = crate::library::read_page(&path, index)?;
+        let (title, pages) = self
+            .shelf
+            .get(&id)
+            .map(|b| (b.title.clone(), b.pages))
+            .unwrap_or((id.as_str().to_string(), page));
+        peer.send_page(&crate::p2p::PageOut {
+            head: crate::p2p::PageHead {
+                book: &id,
+                page,
+                mime,
+                meta: crate::p2p::BookMeta {
+                    title: &title,
+                    pages,
+                },
+            },
+            bytes: &bytes,
+        })
+    }
+
+    /// 收到一页：落盘 + 记账（离线能读，账本也算得对）。
+    fn accept_page_bytes(&mut self, mime: &str, bytes: &[u8]) {
+        // 书与页号来自紧邻的那条 `Page` 头，组装器已经把 mime 记下了。
+        let Some(target) = self.swap.assembler.take_target() else {
+            self.swap
+                .log
+                .push(format!("收到 {mime} 页但没有 Page 头，丢弃"));
+            return;
+        };
+        let crate::p2p::PageTarget {
+            book,
+            page,
+            title,
+            pages,
+        } = target;
+
+        if let Some(home) = self.home.clone() {
+            let ext = crate::library::ext_of_mime(mime);
+            let path = crate::library::page_cache_path(&home, &book, page, ext);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(err) = std::fs::write(&path, bytes) {
+                self.swap.log.push(format!("落盘失败：{err}"));
+            }
+        }
+
+        if let Ok(id) = Id::new(book.clone()) {
+            // 对端可能没导入过同一本书：按页头建一条书架记录，阅读器才拿得到总页数。
+            if self.shelf.get(&id).is_err() {
+                self.shelf.add(crate::Book {
+                    id: id.clone(),
+                    title,
+                    pages: pages.max(page),
+                    kind: crate::Kind::Comic,
+                });
+                let _ = self.persist();
+            }
+            self.cache.put(crate::CacheEntry {
+                book: id,
+                page,
+                bytes: bytes.len() as u64,
+                last_used: now_secs(),
+            });
+        }
+
+        self.swap.inbox.push(SwapItem {
+            book,
+            page,
+            mime: mime.to_string(),
+            bytes: bytes.len(),
+        });
+        self.swap.log.push(format!("收到第 {page} 页"));
+    }
+}
+
+/// 把配置里的帧上限同步给拼装器（接收端判「末片更短」必须与发送端一致）。
+#[cfg(feature = "p2p")]
+fn apply_swap_policy(state: &mut ReaderState) {
+    state.swap.assembler.set_frame_bytes(state.frame_bytes);
+}
+
+/// 同上，作用于 Peer 自身。
+#[cfg(feature = "p2p")]
+fn apply_swap_policy_to_peer(
+    peer: &mut crate::p2p::Peer,
+    frame_bytes: usize,
+    stun: &[std::net::SocketAddr],
+) -> Vec<std::net::SocketAddr> {
+    peer.set_frame_bytes(frame_bytes);
+    // 跨 NAT 的关键一步：先问 STUN 要公网地址，候选才会进 SDP。
+    // 失败只是拿不到 srflx（局域网仍然能连），所以结果交给调用方记日志，不报错。
+    peer.gather_reflexive(stun, std::time::Duration::from_millis(800))
+}
+
+/// 把 STUN 结果写进会话日志（`GET /api/reader/swap/state` 的 `log` 里能看到）。
+#[cfg(feature = "p2p")]
+fn log_reflexive(log: &mut Vec<String>, got: &[std::net::SocketAddr]) {
+    if got.is_empty() {
+        log.push("STUN 没拿到公网地址（只发 host 候选，跨网会连不上）".into());
+        return;
+    }
+    let list: Vec<String> = got.iter().map(|a| a.to_string()).collect();
+    log.push(format!("STUN 公网地址：{}", list.join("、")));
+}
+
+#[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/swap/offer", tag = "swap",
+    summary = "发起方：生成 offer SDP",
+    responses((status = 200, body = SwapSdp), (status = 400, body = ReaderError))))]
+pub async fn swap_offer(State(st): State<Shared>) -> Result<Json<SwapSdp>, ReaderError> {
+    let mut g = st.write().await;
+    let bind = g.swap_net.bind.clone();
+    let stun = g.swap_net.stun.clone();
+    let mut peer = crate::p2p::Peer::new(&bind)?;
+    apply_swap_policy(&mut g);
+    let got = apply_swap_policy_to_peer(&mut peer, g.frame_bytes, &stun);
+    log_reflexive(&mut g.swap.log, &got);
+    let sdp = peer.create_offer()?;
+    g.swap.peer = Some(peer);
+    g.swap.log.push("已生成 offer，把这段文本交给对端".into());
+    Ok(Json(SwapSdp { sdp }))
+}
+
+#[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/swap/answer", tag = "swap",
+    summary = "加入方：吃下 offer，换出 answer",
+    request_body = SwapSdp,
+    responses((status = 200, body = SwapSdp), (status = 400, body = ReaderError))))]
+pub async fn swap_answer(
+    State(st): State<Shared>,
+    Json(req): Json<SwapSdp>,
+) -> Result<Json<SwapSdp>, ReaderError> {
+    let mut g = st.write().await;
+    let bind = g.swap_net.bind.clone();
+    let stun = g.swap_net.stun.clone();
+    let mut peer = crate::p2p::Peer::new(&bind)?;
+    apply_swap_policy(&mut g);
+    let got = apply_swap_policy_to_peer(&mut peer, g.frame_bytes, &stun);
+    log_reflexive(&mut g.swap.log, &got);
+    let sdp = peer.accept_offer(&req.sdp)?;
+    peer.drive()?;
+    g.swap.peer = Some(peer);
+    g.swap.log.push("已生成 answer，交回给发起方".into());
+    Ok(Json(SwapSdp { sdp }))
+}
+
+#[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/swap/finish", tag = "swap",
+    summary = "发起方：吃下 answer，完成握手",
+    request_body = SwapSdp,
+    responses((status = 204, description = "已应用"), (status = 400, body = ReaderError))))]
+pub async fn swap_finish(
+    State(st): State<Shared>,
+    Json(req): Json<SwapSdp>,
+) -> Result<Json<serde_json::Value>, ReaderError> {
+    let mut g = st.write().await;
+    let Some(peer) = g.swap.peer.as_mut() else {
+        return Err(ReaderError::Config("P2P 会话不存在，先要 offer".into()));
+    };
+    peer.accept_answer(&req.sdp)?;
+    g.swap.log.push("已吃下 answer，等握手".into());
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/swap/want", tag = "swap",
+    summary = "向对端要一页",
+    request_body = SwapWant,
+    responses((status = 204, description = "已请求"), (status = 409, body = ReaderError))))]
+pub async fn swap_want(
+    State(st): State<Shared>,
+    Json(req): Json<SwapWant>,
+) -> Result<Json<serde_json::Value>, ReaderError> {
+    let mut g = st.write().await;
+    let id =
+        Id::new(req.book.clone()).map_err(|e| ReaderError::Config(format!("书 id 非法：{e}")))?;
+    let Some(peer) = g.swap.peer.as_mut() else {
+        return Err(ReaderError::Config("P2P 会话不存在".into()));
+    };
+    let sent = peer.send_msg(&crate::p2p::SwapMsg::Want {
+        book: id.as_str().to_string(),
+        page: req.page,
+    })?;
+    Ok(Json(serde_json::json!({ "sent": sent })))
+}
+
+#[cfg(feature = "p2p")]
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/swap/state", tag = "swap",
+    summary = "换页会话状态（轮询时顺带驱动 socket）",
+    responses((status = 200, body = SwapStateView))))]
+pub async fn swap_state(State(st): State<Shared>) -> Json<SwapStateView> {
+    let mut g = st.write().await;
+    g.pump_swap();
+    let connected = g
+        .swap
+        .peer
+        .as_ref()
+        .map(|p| p.is_connected())
+        .unwrap_or(false);
+    Json(SwapStateView {
+        connected,
+        channel: g.swap.channel_open,
+        wants: g.swap.wants,
+        served: g.swap.served,
+        inbox: g.swap.inbox.clone(),
+        log: g
+            .swap
+            .log
+            .iter()
+            .rev()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// 组装路由。
+pub fn router(state: Shared) -> Router {
+    let app = Router::new()
+        .route("/api/reader/shelf", get(list_shelf).post(put_book))
+        .route("/api/reader/progress", post(put_progress))
+        .route("/api/reader/progress/{book}", get(get_progress))
+        .route("/api/reader/cache", get(get_cache).post(put_cache_page))
+        .route("/api/reader/prefetch", get(get_prefetch))
+        // 下面是 P4 的两条：导入 CBZ、取真页字节；OPDS 给第三方阅读器当目录用。
+        .route("/api/reader/env", get(get_env))
+        .route("/api/reader/import", post(import_book))
+        .route("/api/reader/page", get(get_page))
+        .route("/opds", get(get_opds));
+    // 契约文档：只在 openapi feature 下挂，生产二进制默认不带。
+    #[cfg(feature = "openapi")]
+    let app = app.route("/openapi.json", get(get_openapi));
+    // 只有开了 p2p 才挂这五条：默认 feature 下不该编进二进制。
+    #[cfg(feature = "p2p")]
+    let app = app
+        .route("/api/reader/swap/offer", post(swap_offer))
+        .route("/api/reader/swap/answer", post(swap_answer))
+        .route("/api/reader/swap/finish", post(swap_finish))
+        .route("/api/reader/swap/want", post(swap_want))
+        .route("/api/reader/swap/state", get(swap_state));
+    app.with_state(state)
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/shelf", tag = "shelf",
+    summary = "书架：所有书 + 进度",
+    responses((status = 200, body = BooksBody))))]
+async fn list_shelf(State(st): State<Shared>) -> Json<BooksBody> {
+    let st = st.read().await;
+    Json(BooksBody {
+        books: st.shelf.books.clone(),
+        progress: st.shelf.progress.clone(),
+    })
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/shelf", tag = "shelf",
+    summary = "新增/更新一本书",
+    request_body = PutBook,
+    responses((status = 204, description = "已写入"), (status = 400, body = ReaderError))))]
+async fn put_book(
+    State(st): State<Shared>,
+    Json(body): Json<PutBook>,
+) -> Result<StatusCode, ReaderError> {
+    let id = parse_id(&body.id)?;
+    if body.pages == 0 {
+        return Err(ReaderError::PageOutOfRange { page: 0, pages: 0 });
+    }
+    let mut st = st.write().await;
+    st.shelf.add(Book {
+        id,
+        title: body.title,
+        pages: body.pages,
+        kind: body.kind,
+    });
+    st.persist()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/progress", tag = "progress",
+    summary = "记录阅读进度",
+    request_body = PutProgress,
+    responses((status = 204, description = "已写入"), (status = 400, body = ReaderError))))]
+async fn put_progress(
+    State(st): State<Shared>,
+    Json(body): Json<PutProgress>,
+) -> Result<StatusCode, ReaderError> {
+    let id = parse_id(&body.book)?;
+    let now = now_secs();
+    let mut st = st.write().await;
+    st.shelf.mark(&id, body.page, now)?;
+    st.persist()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/progress/{book}", tag = "progress",
+    summary = "这本书读到第几页",
+    params(("book" = String, Path, description = "书 id")),
+    responses((status = 200, body = ProgressBody), (status = 404, body = ReaderError))))]
+async fn get_progress(
+    State(st): State<Shared>,
+    Path(book): Path<String>,
+) -> Result<Json<ProgressBody>, ReaderError> {
+    let id = parse_id(&book)?;
+    let page = st.read().await.shelf.resume_page(&id)?;
+    Ok(Json(ProgressBody { book: id, page }))
+}
+
+/// 缓存账本：带 `book` 返回单本明细，不带则返回全库聚合。
+///
+/// 书架页需要「整体占了多少额度」，阅读页需要「这本缓存了几页」——一个接口两种粒度，
+/// 免得前端为了一句统计再去遍历所有书。
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/cache", tag = "cache",
+    summary = "缓存账本（带 book 看单本，不带看全库）",
+    params(("book" = Option<String>, Query, description = "书 id")),
+    responses((status = 200, body = CacheBody), (status = 400, body = ReaderError))))]
+async fn get_cache(
+    State(st): State<Shared>,
+    Query(q): Query<CacheQuery>,
+) -> Result<Json<CacheBody>, ReaderError> {
+    let st = st.read().await;
+    let (pages, total, offline) = match q.book.as_deref() {
+        Some(raw) => {
+            let id = parse_id(raw)?;
+            let book = st.shelf.get(&id)?;
+            (
+                st.cache.offline_pages(&id),
+                book.pages,
+                st.cache.fully_offline(book),
+            )
+        }
+        None => (
+            st.cache.entries.len() as u32,
+            st.shelf.books.iter().map(|b| b.pages).sum(),
+            false,
+        ),
+    };
+    Ok(Json(CacheBody {
+        pages,
+        total,
+        offline,
+        used_bytes: st.cache.used(),
+        max_bytes: st.max_bytes,
+    }))
+}
+
+/// 登记一页已缓存（平台层写完文件后调）。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct PutCachePage {
+    pub book: String,
+    pub page: u32,
+    pub bytes: u64,
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/cache", tag = "cache",
+    summary = "登记一页已缓存，返回该淘汰的页",
+    request_body = PutCachePage,
+    responses((status = 200, body = Vec<Id>), (status = 400, body = ReaderError))))]
+async fn put_cache_page(
+    State(st): State<Shared>,
+    Json(body): Json<PutCachePage>,
+) -> Result<Json<Vec<Id>>, ReaderError> {
+    let id = parse_id(&body.book)?;
+    let mut st = st.write().await;
+    st.shelf.get(&id)?;
+    st.cache.put(CacheEntry {
+        book: id,
+        page: body.page,
+        bytes: body.bytes,
+        last_used: now_secs(),
+    });
+    // 超配额就返回该删的页，让平台层去删文件——本层不碰 IO。
+    // 注意必须 evict：只算不删会让账本无限增长、额度永远「超额却删不掉」。
+    let evict: Vec<(Id, u32)> = st.cache.plan_evict(st.max_bytes);
+    st.cache.evict(&evict);
+    let evict_ids = evict.iter().map(|(b, _)| b.clone()).collect();
+    // 账本同步回库：sync_cache 会顺手删掉已被淘汰的行，所以这里不必单独删。
+    st.persist()?;
+    Ok(Json(evict_ids))
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/prefetch", tag = "cache",
+    summary = "预取计划",
+    params(("book" = String, Query, description = "书 id"), ("page" = Option<u32>, Query, description = "当前页，缺省用续读位置")),
+    responses((status = 200, body = PrefetchBody), (status = 404, body = ReaderError))))]
+async fn get_prefetch(
+    State(st): State<Shared>,
+    Query(q): Query<BookQuery>,
+) -> Result<Json<PrefetchBody>, ReaderError> {
+    let id = parse_id(&q.book)?;
+    let st = st.read().await;
+    let book = st.shelf.get(&id)?;
+    let page = if q.page == 0 {
+        st.shelf.resume_page(&id)?
+    } else {
+        q.page
+    };
+    Ok(Json(PrefetchBody {
+        pages: st.cache.prefetch_plan(book, page, st.ahead_pages),
+    }))
+}
+
+fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn app() -> Router {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        router(Arc::new(RwLock::new(ReaderState::from_config(&cfg))))
+    }
+
+    async fn call(app: &Router, req: Request<Body>) -> (StatusCode, String) {
+        let res = app.clone().oneshot(req).await.expect("请求不应 panic");
+        let status = res.status();
+        let bytes = to_bytes(res.into_body(), 64 * 1024).await.expect("读 body");
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn json_req(method: &str, uri: &str, body: &str) -> Request<Body> {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("构造请求")
+    }
+
+    #[tokio::test]
+    async fn env_reports_platform_and_import_example() {
+        // 没有 home 时给一个文件名兜底，界面至少不会显示空字符串。
+        let app = app();
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/env")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(
+            body.contains(&format!("\"platform\":\"{}\"", std::env::consts::OS)),
+            "{body}"
+        );
+        assert!(body.contains("onepiece.cbz"), "{body}");
+
+        // 带 home 时示例路径必须是「这台机器上真的存在的那层目录」。
+        let st = ReaderState::default().with_home(std::path::Path::new("/tmp/moji-home"));
+        let app = router(Arc::new(tokio::sync::RwLock::new(st)));
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/env")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("/tmp/moji-home/onepiece.cbz"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn add_book_then_list() {
+        let app = app();
+        let (s, _) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/shelf",
+                r#"{"id":"onepiece","title":"海贼王","pages":1000,"kind":"comic"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("onepiece"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn progress_roundtrip_and_range_check() {
+        let app = app();
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/shelf",
+                r#"{"id":"x","title":"X","pages":10,"kind":"comic"}"#,
+            ),
+        )
+        .await;
+        let (s, _) = call(
+            &app,
+            json_req("POST", "/api/reader/progress", r#"{"book":"x","page":7}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/progress/x")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("\"page\":7"), "{body}");
+        let (s, _) = call(
+            &app,
+            json_req("POST", "/api/reader/progress", r#"{"book":"x","page":99}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn unknown_book_is_404_and_bad_id_is_400() {
+        let app = app();
+        let (s, _) = call(
+            &app,
+            Request::get("/api/reader/progress/nope")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let (s, _) = call(
+            &app,
+            Request::get("/api/reader/progress/bad%20id")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn unknown_field_in_body_is_rejected() {
+        let app = app();
+        let (s, _) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/shelf",
+                r#"{"id":"a","title":"A","pages":1,"kind":"comic","evil":1}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[tokio::test]
+    async fn cache_without_book_reports_whole_shelf() {
+        // 书架页的额度条用的是「不带 book」这种粒度：全库已缓存页数 / 全库总页数。
+        // 一旦有人把不带 book 的请求当错误处理，书架顶部会直接空白，所以这里钉住契约。
+        let app = app();
+        for (id, pages) in [("a", 3), ("b", 7)] {
+            call(
+                &app,
+                json_req(
+                    "POST",
+                    "/api/reader/shelf",
+                    &format!(r#"{{"id":"{id}","title":"{id}","pages":{pages},"kind":"comic"}}"#),
+                ),
+            )
+            .await;
+        }
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/cache",
+                r#"{"book":"a","page":1,"bytes":10}"#,
+            ),
+        )
+        .await;
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/cache",
+                r#"{"book":"b","page":2,"bytes":20}"#,
+            ),
+        )
+        .await;
+
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/cache")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(v["pages"], 2, "{body}");
+        assert_eq!(v["total"], 10, "{body}");
+        assert_eq!(v["used_bytes"], 30, "{body}");
+        assert_eq!(v["offline"], false, "{body}");
+    }
+
+    #[tokio::test]
+    async fn cache_page_updates_offline_counter() {
+        let app = app();
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/shelf",
+                r#"{"id":"b","title":"B","pages":2,"kind":"comic"}"#,
+            ),
+        )
+        .await;
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/cache",
+                r#"{"book":"b","page":1,"bytes":100}"#,
+            ),
+        )
+        .await;
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/cache?book=b")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("\"offline\":false"), "{body}");
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/cache",
+                r#"{"book":"b","page":2,"bytes":100}"#,
+            ),
+        )
+        .await;
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/cache?book=b")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert!(body.contains("\"offline\":true"), "{body}");
+    }
+
+    /// 落盘联动：同一个库文件，两个 router 实例（模拟进程重启）看到同一份书架。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn store_backed_state_survives_router_restart() {
+        use crate::store::Store;
+
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp/moji-http");
+        std::fs::create_dir_all(&dir).expect("建目录");
+        let db = dir.join(format!("restart-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&db);
+
+        let cfg = crate::ReaderConfig::builtin();
+        // 第一个「进程」：写书 + 记进度
+        {
+            let state = ReaderState::open(&cfg, Store::open(&db).expect("开库")).expect("装载");
+            let app = router(Arc::new(RwLock::new(state)));
+            let (s, _) = call(
+                &app,
+                json_req(
+                    "POST",
+                    "/api/reader/shelf",
+                    r#"{"id":"onepiece","title":"海贼王","pages":1000,"kind":"comic"}"#,
+                ),
+            )
+            .await;
+            assert_eq!(s, StatusCode::NO_CONTENT);
+            let (s, _) = call(
+                &app,
+                json_req(
+                    "POST",
+                    "/api/reader/progress",
+                    r#"{"book":"onepiece","page":88}"#,
+                ),
+            )
+            .await;
+            assert_eq!(s, StatusCode::NO_CONTENT);
+        }
+
+        // 第二个「进程」：重新开库、重新组路由
+        let state = ReaderState::open(&cfg, Store::open(&db).expect("重开库")).expect("重装载");
+        let app = router(Arc::new(RwLock::new(state)));
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("onepiece"), "书架应保留：{body}");
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/progress/onepiece")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("\"page\":88"), "进度应保留：{body}");
+
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[tokio::test]
+    async fn prefetch_uses_saved_progress_when_page_omitted() {
+        let app = app();
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/shelf",
+                r#"{"id":"c","title":"C","pages":100,"kind":"comic"}"#,
+            ),
+        )
+        .await;
+        call(
+            &app,
+            json_req("POST", "/api/reader/progress", r#"{"book":"c","page":20}"#),
+        )
+        .await;
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/prefetch?book=c")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("\"pages\":[20,21,22,23,24,25]"), "{body}");
+    }
+
+    // ---------------------------------------------------------- CBZ 真页（P4）
+
+    /// 造一个 CBZ：3 页 PNG（内容是假字节，测试只关心「原样取回」）。
+    #[cfg(feature = "sqlite")]
+    fn cbz_fixture(dir: &std::path::Path) -> std::path::PathBuf {
+        use std::io::Write;
+        let path = dir.join("海贼王 第01卷.cbz");
+        let file = std::fs::File::create(&path).expect("create cbz");
+        let mut zw = zip::ZipWriter::new(file);
+        // 内容直接编进文件名：断言时一眼能看出取回的是哪一页
+        for name in ["003.png", "001.png", "002.png"] {
+            zw.start_file(name, zip::write::SimpleFileOptions::default())
+                .expect("start");
+            zw.write_all(format!("P{name}").as_bytes()).expect("write");
+        }
+        zw.finish().expect("finish");
+        path
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn app_with_store(home: &std::path::Path) -> Router {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let store = Store::open(home.join("moji.db")).expect("打开库");
+        let state = ReaderState::open(&cfg, store).expect("建状态");
+        router(Arc::new(RwLock::new(state.with_home(home))))
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn call_raw(app: &Router, req: Request<Body>) -> (StatusCode, Option<String>, Vec<u8>) {
+        let res = app.clone().oneshot(req).await.expect("请求不应 panic");
+        let status = res.status();
+        let ct = res
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .map(|v| v.to_str().unwrap_or("").to_string());
+        let bytes = to_bytes(res.into_body(), 1024 * 1024)
+            .await
+            .expect("读 body")
+            .to_vec();
+        (status, ct, bytes)
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn import_cbz_then_serve_real_page_and_cache_it() {
+        let home = tmp_home("import");
+        let cbz = cbz_fixture(&home);
+        let app = app_with_store(&home);
+
+        // 1) 导入：书名取文件名，页数来自容器里的图片条目（乱序写入 3 张）
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/import",
+                &format!(r#"{{"path":"{}"}}"#, cbz.display()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        assert!(body.contains("\"pages\":3"), "{body}");
+        assert!(body.contains("海贼王 第01卷"), "{body}");
+        // 书名是中文，id 由后端兜底成 book-<hash>，测试必须用后端给的那个
+        let id: String = serde_json::from_str::<serde_json::Value>(&body).expect("json")["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        assert!(id.starts_with("book-"), "{id}");
+
+        // 2) 取第 2 页：自然序第 2 张是 002.png
+        let (s, ct, bytes) = call_raw(
+            &app,
+            Request::get(format!("/api/reader/page?book={id}&page=2"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(ct.as_deref(), Some("image/png"));
+        assert_eq!(bytes, b"P002.png", "自然序第 2 页应是 002.png");
+
+        // 3) 落盘缓存 + 账本按真实字节数记（不是前端那个占位 180KB）
+        let cached = crate::library::page_cache_path(&home, &id, 2, "png");
+        assert!(cached.is_file(), "缓存文件应已落盘：{}", cached.display());
+        let (s, body) = call(
+            &app,
+            Request::get(format!("/api/reader/cache?book={id}"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("\"pages\":1"), "{body}");
+        assert!(body.contains("\"used_bytes\":8"), "{body}");
+
+        // 4) 断源也能读：把源包删掉，缓存命中仍然 200（离线可读）
+        std::fs::remove_file(&cbz).expect("删源包");
+        let (s, _, bytes) = call_raw(
+            &app,
+            Request::get(format!("/api/reader/page?book={id}&page=2"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(bytes, b"P002.png");
+
+        // 5) 没缓存过的页在断源后必须明确报错，而不是返回空图
+        let (s, _, _) = call_raw(
+            &app,
+            Request::get(format!("/api/reader/page?book={id}&page=3"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn page_out_of_range_is_400() {
+        let home = tmp_home("range");
+        let app = app_with_store(&home);
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/shelf",
+                r#"{"id":"x","title":"X","pages":2,"kind":"comic"}"#,
+            ),
+        )
+        .await;
+        let (s, body) = call(
+            &app,
+            Request::get("/api/reader/page?book=x&page=9")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert!(body.contains("超出范围"), "{body}");
+    }
+
+    #[tokio::test]
+    async fn opds_catalog_lists_books_as_atom() {
+        let app = app();
+        call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/shelf",
+                r#"{"id":"opds","title":"OPDS & Test","pages":2,"kind":"comic"}"#,
+            ),
+        )
+        .await;
+        let (s, ct, bytes) = call_raw(
+            &app,
+            Request::get("/opds").body(Body::empty()).expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(
+            ct.as_deref(),
+            Some("application/atom+xml;profile=opds-catalog")
+        );
+        let xml = String::from_utf8_lossy(&bytes);
+        assert!(xml.contains("<title>moji 书架</title>"), "{xml}");
+        assert!(xml.contains("opds-spec.org/acquisition"), "{xml}");
+        // 书名里的 & 必须转义，否则客户端 XML 解析直接失败
+        assert!(xml.contains("OPDS &amp; Test"), "{xml}");
+        assert!(xml.contains("urn:moji:opds"), "{xml}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    fn tmp_home(tag: &str) -> std::path::PathBuf {
+        let base = std::env::var("CARGO_TARGET_TMPDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|_| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp")
+            });
+        let dir = base.join(format!("reader-http-{tag}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+}

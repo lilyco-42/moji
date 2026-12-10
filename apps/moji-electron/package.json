@@ -1,0 +1,18 @@
+{
+  "name": "moji-electron",
+  "version": "0.1.0",
+  "private": true,
+  "description": "moji 阅读器桌面壳：Electron 承载现有 Rust axum 宿主，统一 kuake:// 深链",
+  "main": "src/main.js",
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron . --smoke",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:win": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^45.6.2",
+    "electron-builder": "^25.1.8"
+  },
+  "author": "lilyco <lilyco42@outlook.com>"
+}

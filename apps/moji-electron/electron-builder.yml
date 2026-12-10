@@ -1,0 +1,42 @@
+# 打包配置。Rust 后端不打进 asar：它需要被 spawn，且在 asar 里不可执行。
+appId: top.lilyco42.moji
+productName: moji
+directories:
+  output: dist
+  buildResources: build
+files:
+  - src/**/*
+  - package.json
+extraResources:
+  # 由 CI 先把 `cargo build --release` 的产物复制到这里（见 docs/ELECTRON.md）。
+  # 两条并列：Windows 的产物带 .exe，Linux/macOS 不带。electron-builder 对「源不存在」
+  # 只打一行警告不失败，所以按平台各命中一条即可——比在 CI 里改配置干净。
+  - from: ../../target/release/kuake-studio
+    to: kuake-studio
+    filter: ["**/*"]
+  - from: ../../target/release/kuake-studio.exe
+    to: kuake-studio.exe
+    filter: ["**/*"]
+  # 前端 dist 必须随包：后端按「可执行文件旁边的 dist/」找静态资源
+  - from: ../../frontend/dist
+    to: dist
+    filter: ["**/*"]
+win:
+  target:
+    - nsis
+    - msi
+  icon: ../../assets/kuake-studio.ico
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Network
+  icon: ../../assets
+mac:
+  target:
+    - dmg
+  category: public.app-category.utilities

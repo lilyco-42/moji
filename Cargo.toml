@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/kuake-protocol", "crates/moji-reader-core", "crates/moji-server"]
+# Electron 壳有自己的前端产物，不进 cargo 工作区
+exclude = ["apps/electron"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+version = "0.1.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

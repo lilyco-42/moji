@@ -1,0 +1,16 @@
+[package]
+name = "moji-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "moji 漫画阅读器的本机服务：axum + 静态前端 + 书架/进度/P2P 路由"
+
+[[bin]]
+name = "moji-server"
+path = "src/main.rs"
+
+[dependencies]
+moji-reader-core = { path = "../moji-reader-core", features = ["http", "sqlite", "p2p", "openapi"] }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+serde_json = "1"

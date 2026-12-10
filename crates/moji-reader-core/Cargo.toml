@@ -1,0 +1,55 @@
+[package]
+name = "moji-reader-core"
+version = "0.1.0"
+edition = "2021"
+description = "moji 漫画阅读器核心：书架 / 进度 / 离线缓存淘汰 / P2P 交换会话状态机（无 IO，可单测）"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+kuake-protocol = { path = "../kuake-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", optional = true }
+thiserror = "2"
+toml = "0.8"
+
+# 本机 HTTP 路由（Electron 壳 / Android WebView 壳共用）
+axum = { version = "0.8", optional = true }
+# 落盘（sqlite feature）：书架 / 进度 / 缓存账本。bundled = 自带 SQLite C 源。
+rusqlite = { version = "0.43", features = ["bundled"], optional = true }
+# CBZ = 改了扩展名的 zip。只开 deflate，够读绝大多数漫画包，也避免拉进 bzip2/zstd 的 C 依赖。
+zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+tokio = { version = "1", features = ["sync", "rt", "macros"], optional = true }
+# OpenAPI 3.1 契约（`openapi` feature）：让前端从 `GET /openapi.json` 生成强类型客户端，
+# 而不是照着手写文档猜字段。只在需要导出契约时编译，不带进移动端静态库。
+utoipa = { version = "5", features = ["axum_extras"], optional = true }
+# WebRTC（sans-IO）：P2P 直连换页。只做 DataChannel，不用音视频。
+str0m = { version = "0.26", default-features = false, features = ["rust-crypto"], optional = true }
+# TURN 的长期凭据（RFC 5766 §15.4）：key = MD5(user:realm:pass)，
+# MESSAGE-INTEGRITY = HMAC-SHA1(key, message)。三个都是纯 Rust 实现，不带 C 依赖。
+md-5 = { version = "0.10", optional = true }
+sha1 = { version = "0.10", optional = true }
+hmac = { version = "0.12", optional = true }
+
+[features]
+default = []
+http = ["library", "dep:axum", "dep:tokio", "dep:serde_json"]
+# CBZ（zip 容器里的图片序列）：纯 Rust 解压，三端都不需要系统 unzip。
+library = ["dep:zip"]
+# SQLite 落盘（WAL）。bundled 编自带 SQLite，三端都不需要系统装 sqlite3 / NDK 配置。
+sqlite = ["dep:rusqlite", "dep:serde_json"]
+# P2P 直连（WebRTC DataChannel），信令仍走本机 HTTP / kuake:// 深链
+p2p = ["dep:str0m", "dep:serde_json", "dep:md-5", "dep:sha1", "dep:hmac"]
+# OpenAPI 3.1：`GET /openapi.json` 的契约由类型派生，避免文档与实现漂移
+openapi = ["http", "sqlite", "p2p", "dep:utoipa", "kuake-protocol/openapi"]
+
+# 落盘演示要在没有 sqlite feature 时被跳过，否则 `cargo test` 会在默认 feature 下编译它并失败。
+[[example]]
+name = "dump_openapi"
+required-features = ["openapi"]
+
+[[example]]
+name = "persist"
+required-features = ["sqlite"]
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

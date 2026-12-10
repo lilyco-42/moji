@@ -1,0 +1,23 @@
+# 阅读器离线缓存策略（三端共用；阈值不写死在代码里）
+[cache]
+# 离线缓存总上限：4 GiB
+max_bytes = 4294967296
+# 当前页之后预取多少页（0 = 只缓存读过的）
+ahead_pages = 5
+# 单页平均字节（用于预取估算，实际以文件大小为准）
+page_bytes = 393216
+
+[swap]
+# 一个交换房间最多几个对端（P2P 全连接上限）
+max_peers = 4
+# 单次交换会话超时（秒）
+session_timeout_secs = 600
+# DataChannel 单帧上限（字节）：发送端按它切页，接收端按「不足一帧」判尾
+max_frame_bytes = 32768
+# 换页 socket 绑定地址。默认只绑回环（本机/同机两开）；跨机换页改成 "0.0.0.0:0"，
+# 这样局域网里任意网卡都能收包，候选地址会用真实出口 IP。
+bind = "127.0.0.1:0"
+# STUN 服务器：两端都在 NAT 后时，用它拿到自己的公网地址当 srflx 候选。
+# 留空 = 只发 host 候选（同局域网仍可连，跨网不行）。示例：
+#   stun_servers = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"]
+stun_servers = []
