@@ -69,6 +69,20 @@ pub enum Kind {
     Music,
 }
 
+/// 一条书签：某一页上的标记（可选带一句话）。
+///
+/// 不做「区间书签」：漫画按页看，标一整段没有意义；要标内容就用 note。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct Bookmark {
+    pub book: Id,
+    pub page: u32,
+    /// 备注，没有就是空串
+    #[serde(default)]
+    pub note: String,
+    pub created_at: i64,
+}
+
 /// 阅读进度。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

@@ -25,6 +25,7 @@ export type ProgressBody = Schemas["ProgressBody"];
 export type EnvBody = Schemas["EnvBody"];
 export type SwapStateView = Schemas["SwapStateView"];
 export type SwapSdpIn = Schemas["SwapSdp"];
+export type Bookmark = Schemas["Bookmark"];
 export type ScanEntry = Schemas["ScanEntry"];
 export type ScanBody = Schemas["ScanBody"];
 export type ImportOutcome = Schemas["ImportOutcome"];
@@ -138,6 +139,36 @@ export async function importBatch(paths: string[]): Promise<ImportOutcome[]> {
     }),
   );
   return body.results;
+}
+
+/** 某本书的书签（按页升序，后端已排好）。 */
+export async function fetchBookmarks(book: string): Promise<Bookmark[]> {
+  const body = await jsonOrThrow<{ bookmarks: Bookmark[] }>(
+    await readerFetch(`/api/reader/bookmarks?book=${encodeURIComponent(book)}`),
+  );
+  return body.bookmarks;
+}
+
+/** 标一页（同一页重复标就是改备注，不会多出一条）。 */
+export async function addBookmark(book: string, page: number, note = ""): Promise<Bookmark> {
+  return jsonOrThrow<Bookmark>(
+    await readerFetch("/api/reader/bookmarks", {
+      method: "POST",
+      body: JSON.stringify({ book, page, note }),
+    }),
+  );
+}
+
+/** 去掉一页的书签。 */
+export async function removeBookmark(book: string, page: number): Promise<void> {
+  const res = await readerFetch(
+    `/api/reader/bookmarks/${encodeURIComponent(book)}/${page}`,
+    { method: "DELETE" },
+  );
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(text.trim() || `HTTP ${res.status}`);
+  }
 }
 
 /**

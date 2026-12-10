@@ -26,6 +26,41 @@ export interface paths {
         patch: operations["rename_book"];
         trace?: never;
     };
+    "/api/reader/bookmarks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列书签（可只列一本书） */
+        get: operations["list_bookmarks"];
+        put?: never;
+        /** 标一条书签 */
+        post: operations["put_bookmark"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reader/bookmarks/{book}/{page}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删一条书签 */
+        delete: operations["delete_bookmark"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reader/cache": {
         parameters: {
             query?: never;
@@ -329,6 +364,24 @@ export interface components {
             /** Format: int32 */
             page?: number;
         };
+        /**
+         * @description 一条书签：某一页上的标记（可选带一句话）。
+         *
+         *     不做「区间书签」：漫画按页看，标一整段没有意义；要标内容就用 note。
+         */
+        Bookmark: {
+            book: components["schemas"]["Id"];
+            /** Format: int64 */
+            created_at: number;
+            /** @description 备注，没有就是空串 */
+            note?: string;
+            /** Format: int32 */
+            page: number;
+        };
+        /** @description 书签列表。 */
+        BookmarksBody: {
+            bookmarks: components["schemas"]["Bookmark"][];
+        };
         /** @description 书架响应：书 + 进度（两段一起给，前端一次渲染完）。 */
         BooksBody: {
             books: components["schemas"]["Book"][];
@@ -415,6 +468,14 @@ export interface components {
             /** Format: int32 */
             pages: number;
             title: string;
+        };
+        /** @description 标一条书签的请求体。 */
+        PutBookmark: {
+            book: string;
+            /** @description 备注（可省，去首尾空白） */
+            note?: string;
+            /** Format: int32 */
+            page: number;
         };
         /** @description 登记一页已缓存（平台层写完文件后调）。 */
         PutCachePage: {
@@ -582,6 +643,90 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Book"];
                 };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
+    list_bookmarks: {
+        parameters: {
+            query?: {
+                /** @description 只列某本书的书签；不带就是全部 */
+                book?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookmarksBody"];
+                };
+            };
+        };
+    };
+    put_bookmark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutBookmark"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Bookmark"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
+    delete_bookmark: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 书 id */
+                book: string;
+                /** @description 1 基页码 */
+                page: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已删除 */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             404: {
                 headers: {

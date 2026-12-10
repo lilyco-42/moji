@@ -96,6 +96,126 @@
         }
       }
     },
+    "/api/reader/bookmarks": {
+      "get": {
+        "tags": [
+          "bookmark"
+        ],
+        "summary": "列书签（可只列一本书）",
+        "operationId": "list_bookmarks",
+        "parameters": [
+          {
+            "name": "book",
+            "in": "query",
+            "description": "只列某本书的书签；不带就是全部",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookmarksBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "bookmark"
+        ],
+        "summary": "标一条书签",
+        "operationId": "put_bookmark",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutBookmark"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Bookmark"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaderError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reader/bookmarks/{book}/{page}": {
+      "delete": {
+        "tags": [
+          "bookmark"
+        ],
+        "summary": "删一条书签",
+        "operationId": "delete_bookmark",
+        "parameters": [
+          {
+            "name": "book",
+            "in": "path",
+            "description": "书 id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "path",
+            "description": "1 基页码",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "已删除"
+          },
+          "404": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaderError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reader/cache": {
       "get": {
         "tags": [
@@ -795,6 +915,48 @@
         },
         "additionalProperties": false
       },
+      "Bookmark": {
+        "type": "object",
+        "description": "一条书签：某一页上的标记（可选带一句话）。\n\n不做「区间书签」：漫画按页看，标一整段没有意义；要标内容就用 note。",
+        "required": [
+          "book",
+          "page",
+          "created_at"
+        ],
+        "properties": {
+          "book": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "note": {
+            "type": "string",
+            "description": "备注，没有就是空串"
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "BookmarksBody": {
+        "type": "object",
+        "description": "书签列表。",
+        "required": [
+          "bookmarks"
+        ],
+        "properties": {
+          "bookmarks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bookmark"
+            }
+          }
+        }
+      },
       "BooksBody": {
         "type": "object",
         "description": "书架响应：书 + 进度（两段一起给，前端一次渲染完）。",
@@ -1076,6 +1238,28 @@
           }
         },
         "additionalProperties": false
+      },
+      "PutBookmark": {
+        "type": "object",
+        "description": "标一条书签的请求体。",
+        "required": [
+          "book",
+          "page"
+        ],
+        "properties": {
+          "book": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string",
+            "description": "备注（可省，去首尾空白）"
+          },
+          "page": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
       },
       "PutCachePage": {
         "type": "object",

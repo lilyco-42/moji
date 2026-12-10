@@ -377,6 +377,11 @@ export const ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ["moji.rename", "改名", "Rename"],
   ["moji.renamePrompt", "《{title}》的新书名（改完会按新名字重新归组）", "New title for “{title}” (regroups by the new name)"],
   ["moji.renamed", "已改名为《{title}》", "Renamed to “{title}”"],
+  ["moji.bookmark", "书签", "Bookmark"],
+  ["moji.bookmarkAdd", "加到书签", "Add bookmark"],
+  ["moji.bookmarkOn", "已加书签，再点取消", "Bookmarked — click to remove"],
+  ["moji.bookmarkEmpty", "这本书还没有书签", "No bookmarks in this book"],
+  ["moji.bookmarkGone", "已取消第 {n} 页书签", "Removed bookmark at p.{n}"],
 ];
 
 export const zh: Record<string, string> = Object.fromEntries(ROWS.map(([k, z]) => [k, z]));
