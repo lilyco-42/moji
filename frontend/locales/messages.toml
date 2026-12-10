@@ -1806,3 +1806,23 @@ en = "Remove “{title}” from the shelf? Progress and cache go with it; the so
 key = "moji.deleted"
 zh = "已删除《{title}》"
 en = "Removed “{title}”"
+
+[[message]]
+key = "moji.double"
+zh = "双页"
+en = "Two pages"
+
+[[message]]
+key = "moji.rtl"
+zh = "右翻"
+en = "Right to left"
+
+[[message]]
+key = "moji.fitHeight"
+zh = "高适应"
+en = "Fit height"
+
+[[message]]
+key = "moji.fitWidth"
+zh = "宽适应"
+en = "Fit width"
