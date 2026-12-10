@@ -370,6 +370,10 @@ export const ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ["moji.rtl", "右翻", "Right to left"],
   ["moji.fitHeight", "高适应", "Fit height"],
   ["moji.fitWidth", "宽适应", "Fit width"],
+  ["moji.groupSeries", "按系列", "By series"],
+  ["moji.volumes", "{n} 卷", "{n} vols"],
+  ["moji.seriesUnread", "未读", "Unread"],
+  ["moji.seriesReadAt", "读到 {title} 第 {n} 页", "At {title} p.{n}"],
 ];
 
 export const zh: Record<string, string> = Object.fromEntries(ROWS.map(([k, z]) => [k, z]));

@@ -10,6 +10,7 @@ import {
   Expand,
   FlipHorizontal2,
   FolderSearch,
+  Layers,
   HardDriveDownload,
   Plus,
   RefreshCw,
@@ -59,6 +60,7 @@ import {
   spreadOf,
   type Dir,
 } from "@/lib/reader-nav";
+import { groupSeries } from "@/lib/series";
 import { arrangeBooks, type SortMode } from "@/lib/shelf-sort";
 import { cn } from "@/lib/utils";
 
@@ -114,6 +116,20 @@ export function MojiView() {
   const [openId, setOpenId] = React.useState<string | null>(null);
   const [query, setQuery] = React.useState("");
   const [sort, setSort] = React.useState<SortMode>("recent");
+  const [grouped, setGrouped] = React.useState(() => {
+    try {
+      return window.localStorage.getItem("moji.groupSeries") === "1";
+    } catch {
+      return false;
+    }
+  });
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem("moji.groupSeries", grouped ? "1" : "0");
+    } catch {
+      // 存不下不影响本次会话
+    }
+  }, [grouped]);
 
   const reload = React.useCallback(async () => {
     setLoading(true);
@@ -150,6 +166,28 @@ export function MojiView() {
     () => arrangeBooks(shelf?.books ?? [], { query, sort, progress: shelf?.progress }),
     [shelf, query, sort],
   );
+
+  /** 删书：确认 → 删 → 刷额度（分组与平铺共用一份逻辑） */
+  const removeBookWithConfirm = React.useCallback(
+    async (book: Book) => {
+      if (!window.confirm(t("moji.deleteConfirm", { title: book.title }))) return;
+      try {
+        await removeBook(book.id);
+        toast.success(t("moji.deleted", { title: book.title }));
+        void reload();
+      } catch (err) {
+        toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+      }
+    },
+    [reload, t],
+  );
+
+  /** 系列分组：组内按卷号，组间按最近在读；搜索/排序先作用于单本再分组。 */
+  const groups = React.useMemo(
+    () => groupSeries(visible, shelf?.progress ?? []),
+    [visible, shelf?.progress],
+  );
+  const multiCount = groups.filter((g) => g.multi).length;
 
   if (open) {
     return (
@@ -213,6 +251,19 @@ export function MojiView() {
             aria-label={t("moji.search")}
           />
         </div>
+        <Button
+          variant={grouped ? "secondary" : "outline"}
+          onClick={() => setGrouped((v) => !v)}
+          aria-pressed={grouped}
+          title={t("moji.groupSeries")}
+          className="h-9"
+        >
+          <Layers className="size-4" />
+          {t("moji.groupSeries")}
+          {multiCount > 0 ? (
+            <span className="text-[10px] text-muted-foreground">{multiCount}</span>
+          ) : null}
+        </Button>
         <Select value={sort} onValueChange={(v) => setSort(v as SortMode)}>
           <SelectTrigger className="w-36" aria-label={t("moji.sortRecent")}>
             <SelectValue />
@@ -258,7 +309,51 @@ export function MojiView() {
         </Card>
       ) : null}
 
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+      {grouped ? (
+        <div className="space-y-3">
+          {groups.map((g) => (
+            <section key={g.key} className="rounded-lg border">
+              <header className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <Layers className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="truncate text-sm font-medium">{g.key}</span>
+                  {g.multi ? (
+                    <Badge variant="outline" className="shrink-0 text-[10px]">
+                      {t("moji.volumes", { n: g.books.length })}
+                    </Badge>
+                  ) : null}
+                </div>
+                <span className="truncate text-[11px] text-muted-foreground">
+                  {g.latest
+                    ? t("moji.seriesReadAt", { title: g.latest.title, n: g.latest.page })
+                    : t("moji.seriesUnread")}
+                  {" · "}
+                  {t("moji.pages", { total: g.pages })}
+                </span>
+              </header>
+              <div className="grid gap-3 p-3 md:grid-cols-2 xl:grid-cols-3">
+                {g.books.map((b) => {
+                  const book = shelf?.books.find((x) => x.id === b.id);
+                  if (!book) return null;
+                  return (
+                    <BookCard
+                      key={book.id}
+                      book={book}
+                      page={b.page}
+                      cache={perBook[book.id] ?? null}
+                      onOpen={() => setOpenId(book.id)}
+                      onRemove={() => void removeBookWithConfirm(book)}
+                      t={t}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
+      ) : null}
+
+      {!grouped ? <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {visible.map((book) => (
           <BookCard
             key={book.id}
@@ -266,20 +361,11 @@ export function MojiView() {
             page={progressOf(book.id)}
             cache={perBook[book.id] ?? null}
             onOpen={() => setOpenId(book.id)}
-            onRemove={async () => {
-              if (!window.confirm(t("moji.deleteConfirm", { title: book.title }))) return;
-              try {
-                await removeBook(book.id);
-                toast.success(t("moji.deleted", { title: book.title }));
-                void reload();
-              } catch (err) {
-                toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
-              }
-            }}
+            onRemove={() => void removeBookWithConfirm(book)}
             t={t}
           />
         ))}
-      </div>
+      </div> : null}
 
       <MojiSwap knownBook={shelf?.books[0]?.id} />
     </div>

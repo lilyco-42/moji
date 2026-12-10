@@ -1826,3 +1826,23 @@ en = "Fit height"
 key = "moji.fitWidth"
 zh = "宽适应"
 en = "Fit width"
+
+[[message]]
+key = "moji.groupSeries"
+zh = "按系列"
+en = "By series"
+
+[[message]]
+key = "moji.volumes"
+zh = "{n} 卷"
+en = "{n} vols"
+
+[[message]]
+key = "moji.seriesUnread"
+zh = "未读"
+en = "Unread"
+
+[[message]]
+key = "moji.seriesReadAt"
+zh = "读到 {title} 第 {n} 页"
+en = "At {title} p.{n}"
