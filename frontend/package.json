@@ -10,7 +10,8 @@
     "i18n:gen": "bun run tools/gen-i18n.ts",
     "i18n:check": "bun run i18n:gen && git diff --exit-code -- src/lib/i18n-dict.ts",
     "api:types": "bunx openapi-typescript ../specs/openapi.json -o src/lib/reader-api.types.ts",
-    "api:check": "bun run api:types && git diff --exit-code -- src/lib/reader-api.types.ts"
+    "api:check": "bun run api:types && git diff --exit-code -- src/lib/reader-api.types.ts",
+    "test": "bun test src"
   },
   "dependencies": {
     "class-variance-authority": "^0.7.1",
@@ -24,6 +25,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",
+    "@types/bun": "^1.4.5",
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^5.0.0",

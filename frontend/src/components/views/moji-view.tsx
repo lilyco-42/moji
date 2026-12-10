@@ -48,6 +48,7 @@ import {
   type ScanEntry,
   type ShelfBody,
 } from "@/lib/moji";
+import { arrangeBooks, type SortMode } from "@/lib/shelf-sort";
 import { cn } from "@/lib/utils";
 
 /** 预取的页数：6 页是「一屏翻两下」的量，再多对首屏延迟没帮助 */
@@ -69,7 +70,7 @@ export function MojiView() {
   const [error, setError] = React.useState<string | null>(null);
   const [openId, setOpenId] = React.useState<string | null>(null);
   const [query, setQuery] = React.useState("");
-  const [sort, setSort] = React.useState<"recent" | "title" | "pages">("recent");
+  const [sort, setSort] = React.useState<SortMode>("recent");
 
   const reload = React.useCallback(async () => {
     setLoading(true);
@@ -101,21 +102,11 @@ export function MojiView() {
 
   const open = shelf?.books.find((b) => b.id === openId) ?? null;
 
-  /** 书架排序：最近读过的排前面（没有进度视为很久以前），其次按书名自然序/页数。 */
-  const visible = React.useMemo(() => {
-    const books = shelf?.books ?? [];
-    const q = query.trim().toLowerCase();
-    const filtered = q ? books.filter((b) => b.title.toLowerCase().includes(q)) : books.slice();
-    const lastRead = (id: string) =>
-      shelf?.progress.find((p) => p.book === id)?.updated_at ?? 0;
-    filtered.sort((a, b) => {
-      if (sort === "title") return a.title.localeCompare(b.title, "zh-Hans-CN", { numeric: true });
-      if (sort === "pages") return b.pages - a.pages;
-      const diff = lastRead(b.id) - lastRead(a.id);
-      return diff !== 0 ? diff : a.title.localeCompare(b.title, "zh-Hans-CN", { numeric: true });
-    });
-    return filtered;
-  }, [shelf, query, sort]);
+  /** 过滤 + 排序在 lib 里（能单测）：最近阅读 / 书名 / 页数。 */
+  const visible = React.useMemo(
+    () => arrangeBooks(shelf?.books ?? [], { query, sort, progress: shelf?.progress }),
+    [shelf, query, sort],
+  );
 
   if (open) {
     return (
@@ -179,7 +170,7 @@ export function MojiView() {
             aria-label={t("moji.search")}
           />
         </div>
-        <Select value={sort} onValueChange={(v) => setSort(v as typeof sort)}>
+        <Select value={sort} onValueChange={(v) => setSort(v as SortMode)}>
           <SelectTrigger className="w-36" aria-label={t("moji.sortRecent")}>
             <SelectValue />
           </SelectTrigger>

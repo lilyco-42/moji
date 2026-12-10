@@ -24,9 +24,17 @@
 
 ```bash
 cargo fmt --all
-cargo test --workspace                                     # 76 项
-cargo test -p moji-reader-core --features p2p,sqlite,http,openapi
+cargo test --workspace                                     # 83 项（8 + 70 + 5）
+cargo test -p moji-reader-core --features p2p,sqlite,http,openapi   # 70 项
 cargo clippy --workspace --all-targets -- -D warnings
+```
+
+前端（`frontend/`）：
+
+```bash
+bun run typecheck && bun run test && bun run build         # 8 项纯函数测试
+bun run i18n:check                                        # 生成物与 messages.toml 一致
+bun run api:check                                         # 类型与 specs/openapi.json 一致
 ```
 
 前端（`frontend/`）改完必须重建再验：`moji-server` 喂的是构建产物，不是源码。
