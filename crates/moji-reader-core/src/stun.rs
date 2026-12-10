@@ -230,6 +230,27 @@ pub fn query_from(socket: &UdpSocket, server: SocketAddr, timeout: Duration) -> 
 }
 
 /// 解析配置里的 `host:port`（也接受纯 IP 的 `ip:port`，IPv6 要带方括号）。
+/// 只拆 `host:port`（或 `[v6]:port`），**不查 DNS**。
+///
+/// TURN 配置要在启动阶段校验语法，但那时可能没有网络；把解析留到真正连接，
+/// 免得「配置写对了但离线」被误报成配置错误。
+pub(crate) fn split_host_port(raw: &str) -> Option<(String, u16)> {
+    let raw = raw.trim();
+    let (host, port) = if let Some(rest) = raw.strip_prefix('[') {
+        let (inside, tail) = rest.split_once(']')?;
+        let port = tail.strip_prefix(':')?;
+        (inside.to_string(), port)
+    } else {
+        let (host, port) = raw.rsplit_once(':')?;
+        (host.to_string(), port)
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let port: u16 = port.parse().ok()?;
+    Some((host, port))
+}
+
 pub fn parse_server(raw: &str) -> Result<SocketAddr, ReaderError> {
     use std::net::ToSocketAddrs;
     let bad = || ReaderError::Config(format!("STUN 服务器地址非法：{raw}"));

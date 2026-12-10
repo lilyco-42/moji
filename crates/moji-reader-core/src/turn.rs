@@ -61,14 +61,32 @@ pub const DEFAULT_LIFETIME: u32 = 600;
 const FIRST_CHANNEL: u16 = 0x4000;
 
 /// 一台 TURN 服务器的连接参数。
+///
+/// 刻意**不做** DNS 解析：配置里的 `turn:relay.example.com:3478` 可能在启动时解析不了
+/// （离线、CI、内网）却不代表配置错了。解析推迟到真正建立分配时（[`resolve`](Self::resolve)），
+/// 启动阶段只校验语法。
 #[derive(Clone, Debug)]
 pub struct TurnServer {
-    /// `host:port`
-    pub addr: SocketAddr,
+    /// 主机名或 IP 字面量
+    pub host: String,
+    /// 端口
+    pub port: u16,
     /// 长期凭据的用户名
     pub username: String,
     /// 长期凭据的密码
     pub password: String,
+}
+
+impl TurnServer {
+    /// 解析成 socket 地址（这一步才会查 DNS）。
+    pub fn resolve(&self) -> Result<SocketAddr, ReaderError> {
+        use std::net::ToSocketAddrs;
+        let raw = format!("{}:{}", self.host, self.port);
+        raw.to_socket_addrs()
+            .map_err(|_| ReaderError::Config(format!("TURN 地址解析不了：{raw}")))?
+            .next()
+            .ok_or_else(|| ReaderError::Config(format!("TURN 地址解析不了：{raw}")))
+    }
 }
 
 impl TurnServer {
@@ -86,7 +104,8 @@ impl TurnServer {
             Some((a, b)) => (a, Some(b)),
             None => (rest, None),
         };
-        let addr = stun::parse_server(endpoint).map_err(|_| bad("host:port 不合法"))?;
+        let (host, port) =
+            stun::split_host_port(endpoint).ok_or_else(|| bad("host:port 不合法"))?;
         let mut username = String::new();
         let mut password = String::new();
         if let Some(query) = query {
@@ -105,7 +124,8 @@ impl TurnServer {
             return Err(bad("需要 user= 与 pass="));
         }
         Ok(TurnServer {
-            addr,
+            host,
+            port,
             username,
             password,
         })
@@ -116,6 +136,8 @@ impl TurnServer {
 #[derive(Clone, Debug)]
 pub struct TurnClient {
     server: TurnServer,
+    /// 解析后的服务器地址（只解析一次）
+    server_addr: SocketAddr,
     realm: String,
     nonce: String,
     /// 长期凭据的 key = MD5(user:realm:pass)
@@ -138,9 +160,11 @@ impl TurnClient {
     ) -> Result<Self, ReaderError> {
         let bad = |why: &str| ReaderError::Config(format!("TURN 分配失败：{why}"));
 
+        let server_addr = server.resolve()?;
+
         // 第一次不带凭据：正规服务器一定先回 401 + REALM + NONCE，凭据里的 realm 必须用它的。
         let attrs = vec![(ATTR_REQUESTED_TRANSPORT, vec![17u8, 0, 0, 0])];
-        let reply = exchange(socket, server.addr, ALLOCATE, &attrs, &[], timeout)
+        let reply = exchange(socket, server_addr, ALLOCATE, &attrs, &[], timeout)
             .map_err(|e| bad(&e.to_string()))?;
         if reply.method != ALLOCATE_SUCCESS && reply.method != ALLOCATE_ERROR {
             return Err(bad("响应既不是 Allocate 成功也不是错误"));
@@ -152,6 +176,7 @@ impl TurnClient {
                 .ok_or_else(|| bad("成功响应里没有 XOR-RELAYED-ADDRESS"))?;
             return Ok(TurnClient {
                 server,
+                server_addr,
                 realm: String::new(),
                 nonce: String::new(),
                 key: Vec::new(),
@@ -181,7 +206,7 @@ impl TurnClient {
         ];
         let mut attrs = attrs;
         attrs.extend(auth.iter().cloned());
-        let reply = exchange(socket, server.addr, ALLOCATE, &attrs, &key, timeout)
+        let reply = exchange(socket, server_addr, ALLOCATE, &attrs, &key, timeout)
             .map_err(|e| bad(&e.to_string()))?;
         if reply.method != ALLOCATE_SUCCESS {
             return Err(bad(&format!(
@@ -195,6 +220,7 @@ impl TurnClient {
             .ok_or_else(|| bad("成功响应里没有 XOR-RELAYED-ADDRESS"))?;
         Ok(TurnClient {
             server,
+            server_addr,
             realm,
             nonce,
             key,
@@ -211,7 +237,7 @@ impl TurnClient {
         let attrs = self.auth_attrs();
         let reply = exchange(
             socket,
-            self.server.addr,
+            self.server_addr,
             REFRESH,
             &attrs,
             &self.key,
@@ -246,7 +272,7 @@ impl TurnClient {
         attrs.push((ATTR_XOR_PEER, peer_val.clone()));
         let reply = exchange(
             socket,
-            self.server.addr,
+            self.server_addr,
             CREATE_PERMISSION,
             &attrs,
             &self.key,
@@ -274,7 +300,7 @@ impl TurnClient {
         bind.extend(self.auth_attrs());
         let reply = exchange(
             socket,
-            self.server.addr,
+            self.server_addr,
             CHANNEL_BIND,
             &bind,
             &self.key,
@@ -340,7 +366,7 @@ impl TurnClient {
         attrs.push((ATTR_LIFETIME, 0u32.to_be_bytes().to_vec()));
         let _ = exchange(
             socket,
-            self.server.addr,
+            self.server_addr,
             REFRESH,
             &attrs,
             &self.key,
@@ -350,7 +376,7 @@ impl TurnClient {
 
     /// 服务器地址（`drive` 里要按它认出「这包是中继回来的」）。
     pub fn server_addr(&self) -> SocketAddr {
-        self.server.addr
+        self.server_addr
     }
 
     fn auth_attrs(&self) -> Vec<(u16, Vec<u8>)> {
@@ -532,14 +558,21 @@ mod tests {
 
     #[test]
     fn parses_turn_url_forms() {
+        // 只校验语法，不查 DNS：CI / 离线机器上 example.com 解析不了不代表配置错
         let s = server("turn:turn.example.com:3478?user=alice&pass=s3cr3t");
-        assert_eq!(s.addr.port(), 3478);
+        assert_eq!(s.host, "turn.example.com");
+        assert_eq!(s.port, 3478);
         assert_eq!(s.username, "alice");
         assert_eq!(s.password, "s3cr3t");
 
         let s = server("turn:1.2.3.4:3479?pass=p&user=u");
-        assert_eq!(s.addr.ip().to_string(), "1.2.3.4");
+        assert_eq!(s.host, "1.2.3.4");
+        assert_eq!(s.resolve().unwrap().ip().to_string(), "1.2.3.4");
         assert_eq!(s.username, "u");
+
+        let v6 = server("turn:[::1]:3478?user=a&pass=b");
+        assert_eq!(v6.host, "::1");
+        assert_eq!(v6.port, 3478);
 
         assert!(TurnServer::parse("stun:1.2.3.4:3478").is_err());
         assert!(TurnServer::parse("turn:1.2.3.4:3478").is_err());
@@ -561,6 +594,7 @@ mod tests {
     fn channel_data_roundtrip() {
         let client = TurnClient {
             server: server("turn:127.0.0.1:3478?user=u&pass=p"),
+            server_addr: "127.0.0.1:3478".parse().unwrap(),
             realm: String::new(),
             nonce: String::new(),
             key: Vec::new(),
@@ -699,6 +733,7 @@ mod tests {
     fn unwrap_ignores_short_and_foreign_frames() {
         let client = TurnClient {
             server: server("turn:127.0.0.1:3478?user=u&pass=p"),
+            server_addr: "127.0.0.1:3478".parse().unwrap(),
             realm: String::new(),
             nonce: String::new(),
             key: Vec::new(),
