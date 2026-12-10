@@ -1,0 +1,1703 @@
+# 界面文案唯一数据源（zh / en 成对出现，键集天然一致）。
+# 改文案只改这里，然后 `bun run i18n:gen` 重新生成 src/lib/i18n-dict.ts。
+# 约束：中英文的 {占位符} 必须一致；英文值不得含中文（见 src/lib/i18n-dict.test.ts）。
+
+[[message]]
+key = "nav.files"
+zh = "文件"
+en = "Files"
+
+[[message]]
+key = "nav.search"
+zh = "搜索"
+en = "Search"
+
+[[message]]
+key = "nav.shares"
+zh = "分享"
+en = "Shares"
+
+[[message]]
+key = "nav.recycle"
+zh = "回收站"
+en = "Recycle"
+
+[[message]]
+key = "nav.account"
+zh = "账号"
+en = "Account"
+
+[[message]]
+key = "nav.about"
+zh = "关于 / 赞助"
+en = "About / Sponsor"
+
+[[message]]
+key = "nav.moji"
+zh = "漫画"
+en = "Reader"
+
+[[message]]
+key = "brand.subtitle"
+zh = "lilyco + shadcn"
+en = "lilyco + shadcn"
+
+[[message]]
+key = "header.commands"
+zh = "{n} 个命令"
+en = "{n} commands"
+
+[[message]]
+key = "header.connected"
+zh = "已连接"
+en = "Connected"
+
+[[message]]
+key = "header.connecting"
+zh = "正在握手…"
+en = "Handshaking…"
+
+[[message]]
+key = "theme.toggle"
+zh = "切换明暗主题"
+en = "Toggle theme"
+
+[[message]]
+key = "theme.toLight"
+zh = "亮色"
+en = "Light"
+
+[[message]]
+key = "theme.toDark"
+zh = "暗色"
+en = "Dark"
+
+[[message]]
+key = "lang.toggle"
+zh = "切换语言 / Switch language"
+en = "Switch language"
+
+[[message]]
+key = "zoom.out"
+zh = "缩小字号（Ctrl -）"
+en = "Decrease font size (Ctrl -)"
+
+[[message]]
+key = "zoom.in"
+zh = "放大字号（Ctrl +）"
+en = "Increase font size (Ctrl +)"
+
+[[message]]
+key = "zoom.reset"
+zh = "重置字号（Ctrl 0）"
+en = "Reset font size (Ctrl 0)"
+
+[[message]]
+key = "lang.name"
+zh = "中文"
+en = "English"
+
+[[message]]
+key = "boot.title"
+zh = "无法连接本地后端"
+en = "Cannot reach the local backend"
+
+[[message]]
+key = "boot.hint1"
+zh = "确认后端进程仍在运行（终端里没有报错退出）"
+en = "Make sure the backend process is still running (no fatal error in the terminal)"
+
+[[message]]
+key = "boot.hint2"
+zh = "确认浏览器地址是 http://127.0.0.1 上的端口，不是别的域名"
+en = "Make sure the browser is on http://127.0.0.1, not another host"
+
+[[message]]
+key = "boot.hint3"
+zh = "确认 KUAKE_COOKIE 有效，必要时重启程序"
+en = "Make sure KUAKE_COOKIE is valid; restart if needed"
+
+[[message]]
+key = "boot.reload"
+zh = "重新加载"
+en = "Reload"
+
+[[message]]
+key = "cap.searchNative"
+zh = "搜索仅在内置原生后端可用"
+en = "Search is available only with the built-in native backend"
+
+[[message]]
+key = "cap.recycleNative"
+zh = "回收站仅在内置原生后端可用"
+en = "Recycle bin is available only with the built-in native backend"
+
+[[message]]
+key = "startup.title"
+zh = "欢迎使用 Kuake Studio"
+en = "Welcome to Kuake Studio"
+
+[[message]]
+key = "startup.intro"
+zh = "软件源码可见、个人使用免费。若它帮到了你，可以请作者喝杯咖啡。"
+en = "Source-visible and free for personal use. If it helps you, you can buy the author a coffee."
+
+[[message]]
+key = "startup.contact"
+zh = "联系作者"
+en = "Contact"
+
+[[message]]
+key = "startup.sponsorTitle"
+zh = "支持 Kuake Studio"
+en = "Support Kuake Studio"
+
+[[message]]
+key = "startup.benefits"
+zh = "名利选其一"
+en = "Choose one: fame or benefit"
+
+[[message]]
+key = "startup.edition"
+zh = "开源版（源码可见）"
+en = "Source-visible edition"
+
+[[message]]
+key = "startup.noMore"
+zh = "不再显示"
+en = "Don't show again"
+
+[[message]]
+key = "startup.about"
+zh = "关于 / 赞助"
+en = "About / Sponsor"
+
+[[message]]
+key = "startup.start"
+zh = "开始使用"
+en = "Get started"
+
+[[message]]
+key = "startup.sponsorHint"
+zh = "微信扫一扫 · 赞赏码"
+en = "Scan with WeChat · reward code"
+
+[[message]]
+key = "startup.contactHint"
+zh = "微信扫一扫 · 联系作者与商用授权咨询"
+en = "Scan with WeChat · contact the author / commercial licensing"
+
+[[message]]
+key = "startup.pay"
+zh = "微信支付赞赏"
+en = "WeChat Pay reward"
+
+[[message]]
+key = "startup.contactQr"
+zh = "加微信 / 交流群"
+en = "Add WeChat / community"
+
+[[message]]
+key = "license.title"
+zh = "已有赞助授权码？"
+en = "Already have a sponsor license?"
+
+[[message]]
+key = "license.placeholder"
+zh = "粘贴作者签发的授权码（离线校验）"
+en = "Paste the author-signed license (verified offline)"
+
+[[message]]
+key = "license.activate"
+zh = "激活"
+en = "Activate"
+
+[[message]]
+key = "license.activated"
+zh = "已激活赞助授权"
+en = "Sponsor license active"
+
+[[message]]
+key = "license.sponsor"
+zh = "赞助者"
+en = "Sponsor"
+
+[[message]]
+key = "license.tierFame"
+zh = "名誉"
+en = "Fame"
+
+[[message]]
+key = "license.tierProfit"
+zh = "利益"
+en = "Benefit"
+
+[[message]]
+key = "license.activeHint"
+zh = "启动提示与广告位已关闭。授权在本机离线校验，不联网。"
+en = "Startup prompts and ad slots are off. The license is verified locally, no network."
+
+[[message]]
+key = "license.remove"
+zh = "移除本机授权"
+en = "Remove local license"
+
+[[message]]
+key = "license.hint"
+zh = "赞助后向作者索取；激活后不再弹启动提示与广告位。授权码只在本机验签，不会外传。"
+en = "Ask the author after sponsoring; activating turns off startup prompts and ad slots. The code never leaves this machine."
+
+[[message]]
+key = "license.badFormat"
+zh = "授权码格式不对，应为两段以 . 分隔的 base64url 字符串"
+en = "Invalid license format: expected two base64url segments separated by a dot"
+
+[[message]]
+key = "license.success"
+zh = "赞助授权已生效，启动提示与广告位已关闭"
+en = "Sponsor license activated; prompts and ad slots are off"
+
+[[message]]
+key = "license.removed"
+zh = "已移除本机授权"
+en = "Local license removed"
+
+[[message]]
+key = "ad.label"
+zh = "广告位"
+en = "Ad slot"
+
+[[message]]
+key = "about.title"
+zh = "关于 Kuake Studio"
+en = "About Kuake Studio"
+
+[[message]]
+key = "about.subtitle"
+zh = "lilyco 框架 + shadcn/ui · 六平台同一个内核"
+en = "lilyco framework + shadcn/ui · one core on six platforms"
+
+[[message]]
+key = "about.contact"
+zh = "联系方式"
+en = "Contact"
+
+[[message]]
+key = "about.sponsor"
+zh = "赞助方式"
+en = "Sponsor"
+
+[[message]]
+key = "about.benefits"
+zh = "赞助者权益"
+en = "Sponsor benefits"
+
+[[message]]
+key = "about.cloud"
+zh = "云端推送（预留）"
+en = "Cloud config (reserved)"
+
+[[message]]
+key = "about.cloudOff"
+zh = "未开启。设置 KUAKE_STUDIO_CLOUD_CONFIG_URL 后由后端定时拉取白名单配置。"
+en = "Off. Set KUAKE_STUDIO_CLOUD_CONFIG_URL to let the backend poll a whitelisted config."
+
+[[message]]
+key = "about.cloudOn"
+zh = "已开启，刷新间隔 {sec} 秒。"
+en = "On, refreshing every {sec} seconds."
+
+[[message]]
+key = "about.cloudLast"
+zh = "上次成功刷新"
+en = "Last successful refresh"
+
+[[message]]
+key = "about.cloudError"
+zh = "上次错误"
+en = "Last error"
+
+[[message]]
+key = "about.refresh"
+zh = "立即刷新"
+en = "Refresh now"
+
+[[message]]
+key = "about.refreshOk"
+zh = "云端配置已刷新"
+en = "Cloud config refreshed"
+
+[[message]]
+key = "about.refreshFail"
+zh = "刷新失败"
+en = "Refresh failed"
+
+[[message]]
+key = "about.license"
+zh = "赞助授权"
+en = "Sponsor license"
+
+[[message]]
+key = "about.legal"
+zh = "许可与商用"
+en = "License & commercial use"
+
+[[message]]
+key = "about.version"
+zh = "客户端版本"
+en = "Client version"
+
+[[message]]
+key = "about.backend"
+zh = "网盘后端"
+en = "Drive backend"
+
+[[message]]
+key = "about.native"
+zh = "内置原生 API（无需 kuake.exe）"
+en = "Built-in native API (no kuake.exe needed)"
+
+[[message]]
+key = "about.cli"
+zh = "kuake CLI 子进程"
+en = "kuake CLI subprocess"
+
+[[message]]
+key = "about.repo"
+zh = "项目仓库"
+en = "Repository"
+
+[[message]]
+key = "about.shared"
+zh = "赞助图来源（shared 仓库）"
+en = "Sponsor images (shared repo)"
+
+[[message]]
+key = "about.images"
+zh = "赞助二维码"
+en = "Sponsor QR codes"
+
+[[message]]
+key = "about.sameOrigin"
+zh = "图片由同源 /assets/sponsor/ 提供，CSP 不放行任何外部域名。"
+en = "Images are served from same-origin /assets/sponsor/; CSP allows no external host."
+
+[[message]]
+key = "about.openSource"
+zh = "源码可见"
+en = "Source-visible"
+
+[[message]]
+key = "about.commercial"
+zh = "商用需作者授权"
+en = "Commercial use requires author permission"
+
+[[message]]
+key = "legal.summaryEn"
+zh = "Personal use and modification are free; resale is prohibited; commercial use requires the author lilyco's permission."
+en = "Personal use and modification are free; resale is prohibited; commercial use requires the author lilyco's permission."
+
+[[message]]
+key = "about.contactChannels"
+zh = "微信 / QQ / B 站"
+en = "WeChat / QQ / Bilibili"
+
+[[message]]
+key = "about.noResale"
+zh = "禁止二次贩卖"
+en = "No resale"
+
+[[message]]
+key = "about.cloudWhitelist"
+zh = "远端只可改公告 / 启动节奏 / 广告开关，改不了收款码、联系方式与授权状态。"
+en = "Remote config may only change notices, startup cadence and ad toggles — never payment codes, contacts or license state."
+
+[[message]]
+key = "common.refresh"
+zh = "刷新"
+en = "Refresh"
+
+[[message]]
+key = "common.retry"
+zh = "重试"
+en = "Retry"
+
+[[message]]
+key = "common.readError"
+zh = "读取失败"
+en = "Failed to load"
+
+[[message]]
+key = "common.folder"
+zh = "文件夹"
+en = "Folder"
+
+[[message]]
+key = "common.clipboardFail"
+zh = "剪贴板不可用，请手动复制"
+en = "Clipboard is unavailable; copy manually"
+
+[[message]]
+key = "common.close"
+zh = "关闭"
+en = "Close"
+
+[[message]]
+key = "common.copy"
+zh = "复制"
+en = "Copy"
+
+[[message]]
+key = "common.selected"
+zh = "已选 {n} 项"
+en = "{n} selected"
+
+[[message]]
+key = "common.clearSelection"
+zh = "清空选择"
+en = "Clear selection"
+
+[[message]]
+key = "common.loading"
+zh = "加载中…"
+en = "Loading…"
+
+[[message]]
+key = "common.loadMore"
+zh = "加载更多"
+en = "Load more"
+
+[[message]]
+key = "time.justNow"
+zh = "刚刚"
+en = "just now"
+
+[[message]]
+key = "time.minAgo"
+zh = "{n} 分钟前"
+en = "{n} min ago"
+
+[[message]]
+key = "time.hourAgo"
+zh = "{n} 小时前"
+en = "{n} h ago"
+
+[[message]]
+key = "time.dayAgo"
+zh = "{n} 天前"
+en = "{n} days ago"
+
+[[message]]
+key = "format.root"
+zh = "根目录"
+en = "Root"
+
+[[message]]
+key = "files.up"
+zh = "上一级"
+en = "Up"
+
+[[message]]
+key = "files.sort"
+zh = "排序"
+en = "Sort"
+
+[[message]]
+key = "files.sortNameAsc"
+zh = "名称 升序"
+en = "Name ↑"
+
+[[message]]
+key = "files.sortNameDesc"
+zh = "名称 降序"
+en = "Name ↓"
+
+[[message]]
+key = "files.sortMtimeNewest"
+zh = "修改时间 最新"
+en = "Modified: newest"
+
+[[message]]
+key = "files.sortMtimeOldest"
+zh = "修改时间 最旧"
+en = "Modified: oldest"
+
+[[message]]
+key = "files.sortSizeDesc"
+zh = "大小 从大到小"
+en = "Size: largest first"
+
+[[message]]
+key = "files.newFolder"
+zh = "新建文件夹"
+en = "New folder"
+
+[[message]]
+key = "files.upload"
+zh = "上传"
+en = "Upload"
+
+[[message]]
+key = "files.countDirs"
+zh = "{n} 个文件夹"
+en = "{n} folders"
+
+[[message]]
+key = "files.countFiles"
+zh = "{n} 个文件"
+en = "{n} files"
+
+[[message]]
+key = "files.total"
+zh = "共 {size}"
+en = "Total {size}"
+
+[[message]]
+key = "files.batchMove"
+zh = "批量移动"
+en = "Move selected"
+
+[[message]]
+key = "files.batchCopy"
+zh = "批量复制"
+en = "Copy selected"
+
+[[message]]
+key = "files.batchDelete"
+zh = "批量删除"
+en = "Delete selected"
+
+[[message]]
+key = "files.emptyDir"
+zh = "这个目录是空的"
+en = "This folder is empty"
+
+[[message]]
+key = "files.uploadFirst"
+zh = "上传第一个文件"
+en = "Upload your first file"
+
+[[message]]
+key = "files.selectAll"
+zh = "全选本页"
+en = "Select all on this page"
+
+[[message]]
+key = "files.colName"
+zh = "名称"
+en = "Name"
+
+[[message]]
+key = "files.colSize"
+zh = "大小"
+en = "Size"
+
+[[message]]
+key = "files.colMtime"
+zh = "修改时间"
+en = "Modified"
+
+[[message]]
+key = "files.selectItem"
+zh = "选择 {name}"
+en = "Select {name}"
+
+[[message]]
+key = "files.actions"
+zh = "操作"
+en = "Actions"
+
+[[message]]
+key = "files.encrypted"
+zh = "已加密"
+en = "Encrypted"
+
+[[message]]
+key = "files.open"
+zh = "打开"
+en = "Open"
+
+[[message]]
+key = "files.details"
+zh = "详情"
+en = "Details"
+
+[[message]]
+key = "files.download"
+zh = "下载"
+en = "Download"
+
+[[message]]
+key = "files.decryptLocal"
+zh = "解密到本机…"
+en = "Decrypt to this device…"
+
+[[message]]
+key = "files.createShare"
+zh = "创建分享"
+en = "Create share"
+
+[[message]]
+key = "files.rename"
+zh = "重命名"
+en = "Rename"
+
+[[message]]
+key = "files.move"
+zh = "移动"
+en = "Move"
+
+[[message]]
+key = "files.copy"
+zh = "复制"
+en = "Copy"
+
+[[message]]
+key = "files.delete"
+zh = "删除"
+en = "Delete"
+
+[[message]]
+key = "files.createUnder"
+zh = "在 {path} 下创建"
+en = "Create under {path}"
+
+[[message]]
+key = "files.create"
+zh = "创建"
+en = "Create"
+
+[[message]]
+key = "files.moveTo"
+zh = "移动到…"
+en = "Move to…"
+
+[[message]]
+key = "files.copyTo"
+zh = "复制到…"
+en = "Copy to…"
+
+[[message]]
+key = "files.targetMustExist"
+zh = "目标目录必须已存在"
+en = "The destination folder must already exist"
+
+[[message]]
+key = "files.createShareLink"
+zh = "创建分享链接"
+en = "Create share link"
+
+[[message]]
+key = "files.downloadToLocal"
+zh = "下载到本机"
+en = "Download to this device"
+
+[[message]]
+key = "files.downloadHint"
+zh = "填本机目录（不存在会自动创建，支持 ~）；留空则下载到 ~/Downloads"
+en = "Enter a local directory (created if missing, ~ supported); leave blank to download into ~/Downloads"
+
+[[message]]
+key = "files.shareCopied"
+zh = "分享链接已复制到剪贴板"
+en = "Share link copied to clipboard"
+
+[[message]]
+key = "files.searchInline"
+zh = "在文件里搜索"
+en = "Search inside files"
+
+[[message]]
+key = "files.searchHint"
+zh = "搜索结果就在当前视图，可直接打开、建分享、复制路径"
+en = "Results stay here: open, share or copy in place"
+
+[[message]]
+key = "files.openShares"
+zh = "我的分享"
+en = "My shares"
+
+[[message]]
+key = "files.shareLinks"
+zh = "这个文件的分享链接"
+en = "Share links for this item"
+
+[[message]]
+key = "files.shareRecentHint"
+zh = "只查最近 100 条分享"
+en = "Searches the 100 most recent shares"
+
+[[message]]
+key = "files.shareNone"
+zh = "还没有分享链接"
+en = "No share link yet"
+
+[[message]]
+key = "shareResult.title"
+zh = "分享链接已创建"
+en = "Share link created"
+
+[[message]]
+key = "shareResult.description"
+zh = "现在可以复制链接、打开链接，或到“我的分享”里查看。"
+en = "Copy or open the link now, or view it in My shares."
+
+[[message]]
+key = "shareResult.none"
+zh = "命令已执行，但没有解析出链接。请到“我的分享”里查看最近分享。"
+en = "Command succeeded but no link was found. Check My shares for the latest link."
+
+[[message]]
+key = "shareResult.createAnother"
+zh = "再建一个"
+en = "Create another"
+
+[[message]]
+key = "shareResult.viewShares"
+zh = "查看我的分享"
+en = "View my shares"
+
+[[message]]
+key = "files.confirmDelete"
+zh = "确认删除？"
+en = "Delete this item?"
+
+[[message]]
+key = "files.deleteHint"
+zh = "目录会连同内容一起进回收站，客户端内无法恢复。"
+en = "Folders and their contents go to the recycle bin and cannot be recovered from this client."
+
+[[message]]
+key = "files.deleted"
+zh = "已删除"
+en = "Deleted"
+
+[[message]]
+key = "files.batchMoveTo"
+zh = "批量移动到…"
+en = "Move selected to…"
+
+[[message]]
+key = "files.batchCopyTo"
+zh = "批量复制到…"
+en = "Copy selected to…"
+
+[[message]]
+key = "files.batchMoveDesc"
+zh = "将已选 {n} 项移动到目标目录（须已存在）"
+en = "Move {n} selected items to an existing destination folder"
+
+[[message]]
+key = "files.batchCopyDesc"
+zh = "将已选 {n} 项复制到目标目录（须已存在）"
+en = "Copy {n} selected items to an existing destination folder"
+
+[[message]]
+key = "files.confirmBatchDelete"
+zh = "确认批量删除？"
+en = "Delete selected items?"
+
+[[message]]
+key = "files.batchCount"
+zh = "共 {n} 项："
+en = "{n} items:"
+
+[[message]]
+key = "files.moreItems"
+zh = "… 还有 {n} 项"
+en = "… and {n} more"
+
+[[message]]
+key = "files.batchDeleteHint"
+zh = "会一次性全部放进回收站，目录会连同内容一起删除。"
+en = "All items go to the recycle bin at once; folders are deleted with their contents."
+
+[[message]]
+key = "files.deletedN"
+zh = "已删除 {n} 项"
+en = "Deleted {n} items"
+
+[[message]]
+key = "search.placeholder"
+zh = "按文件名搜索整个网盘…"
+en = "Search the whole drive by file name…"
+
+[[message]]
+key = "search.ariaLabel"
+zh = "搜索关键词"
+en = "Search keyword"
+
+[[message]]
+key = "search.clear"
+zh = "清空"
+en = "Clear"
+
+[[message]]
+key = "search.button"
+zh = "搜索"
+en = "Search"
+
+[[message]]
+key = "search.research"
+zh = "重新搜索"
+en = "Search again"
+
+[[message]]
+key = "search.try"
+zh = "试试"
+en = "Try"
+
+[[message]]
+key = "search.tips"
+zh = "按 Enter 立即搜索 · 命中处高亮 · 结果给出完整路径"
+en = "Press Enter to search · hits are highlighted · results include full paths"
+
+[[message]]
+key = "search.emptyTitle"
+zh = "输入关键词，跨整个网盘找文件"
+en = "Enter a keyword to find files across the whole drive"
+
+[[message]]
+key = "search.emptyHint"
+zh = "空关键词会被挡掉（夸克会把它当成「最近文件」返回）"
+en = "An empty keyword is blocked (Quark would return \"recent files\" instead)"
+
+[[message]]
+key = "search.failed"
+zh = "搜索失败"
+en = "Search failed"
+
+[[message]]
+key = "search.noMatch"
+zh = "没有匹配「{term}」的文件"
+en = "No files match \"{term}\""
+
+[[message]]
+key = "search.noMatchHint"
+zh = "换个关键词，或检查一下拼写"
+en = "Try another keyword, or check the spelling"
+
+[[message]]
+key = "search.loadedPre"
+zh = "已加载"
+en = "Loaded"
+
+[[message]]
+key = "search.loadedPost"
+zh = "条"
+en = "results"
+
+[[message]]
+key = "search.keyword"
+zh = "关键词「{term}」"
+en = "Keyword \"{term}\""
+
+[[message]]
+key = "search.page"
+zh = "第 {n} 页"
+en = "Page {n}"
+
+[[message]]
+key = "search.dir"
+zh = "目录"
+en = "Folder"
+
+[[message]]
+key = "search.pathUnavailable"
+zh = "路径不可用"
+en = "Path unavailable"
+
+[[message]]
+key = "search.noPath"
+zh = "祖先链反查失败，已禁用复制路径 / 跳转，避免半截路径触发写操作"
+en = "Ancestor lookup failed; copy and jump are disabled to avoid writes on a partial path"
+
+[[message]]
+key = "search.copyFullPath"
+zh = "复制完整路径"
+en = "Copy full path"
+
+[[message]]
+key = "search.jumpDir"
+zh = "跳到所在目录"
+en = "Go to containing folder"
+
+[[message]]
+key = "search.details"
+zh = "查看详情"
+en = "View details"
+
+[[message]]
+key = "search.linkedShare"
+zh = "已有分享"
+en = "Shared"
+
+[[message]]
+key = "search.copied"
+zh = "完整路径已复制"
+en = "Full path copied"
+
+[[message]]
+key = "search.loadMore"
+zh = "加载更多（第 {n} 页）"
+en = "Load more (page {n})"
+
+[[message]]
+key = "search.lastPage"
+zh = "已到最后一页 · 接口不返回总数，短页即止"
+en = "Last page · the API returns no total, so a short page ends the list"
+
+[[message]]
+key = "shares.title"
+zh = "我的分享"
+en = "My shares"
+
+[[message]]
+key = "shares.subtitle"
+zh = "共 {n} 条 · 取消后链接立即失效"
+en = "{n} links · revoking invalidates a link immediately"
+
+[[message]]
+key = "shares.save"
+zh = "转存他人分享"
+en = "Save someone's share"
+
+[[message]]
+key = "shares.empty"
+zh = "还没有分享链接"
+en = "No share links yet"
+
+[[message]]
+key = "shares.emptyHint"
+zh = "在「文件」里选一个文件或文件夹即可创建"
+en = "Pick a file or folder in Files to create one"
+
+[[message]]
+key = "shares.unnamed"
+zh = "未命名分享"
+en = "Untitled share"
+
+[[message]]
+key = "shares.expired"
+zh = "已过期"
+en = "Expired"
+
+[[message]]
+key = "shares.active"
+zh = "有效"
+en = "Active"
+
+[[message]]
+key = "shares.itemsN"
+zh = "{n} 项"
+en = "{n} items"
+
+[[message]]
+key = "shares.created"
+zh = "创建 {time}"
+en = "Created {time}"
+
+[[message]]
+key = "shares.expires"
+zh = "到期 {time}"
+en = "Expires {time}"
+
+[[message]]
+key = "shares.views"
+zh = "浏览 {n}"
+en = "{n} views"
+
+[[message]]
+key = "shares.saves"
+zh = "转存 {n}"
+en = "{n} saves"
+
+[[message]]
+key = "shares.copyLink"
+zh = "复制链接"
+en = "Copy link"
+
+[[message]]
+key = "shares.openInBrowser"
+zh = "在浏览器打开"
+en = "Open in browser"
+
+[[message]]
+key = "shares.revoke"
+zh = "取消分享"
+en = "Revoke"
+
+[[message]]
+key = "shares.copied"
+zh = "链接已复制"
+en = "Link copied"
+
+[[message]]
+key = "shares.saveDesc"
+zh = "把别人分享的文件保存到你的网盘"
+en = "Save a shared file to your drive"
+
+[[message]]
+key = "shares.saveBtn"
+zh = "转存"
+en = "Save"
+
+[[message]]
+key = "shares.confirmRevoke"
+zh = "取消这条分享？"
+en = "Revoke this share?"
+
+[[message]]
+key = "shares.revokeHint"
+zh = "取消后链接立刻失效，已转存的人不受影响。"
+en = "Revoking invalidates the link immediately; people who saved it are unaffected."
+
+[[message]]
+key = "shares.revoked"
+zh = "已取消"
+en = "Revoked"
+
+[[message]]
+key = "recycle.count"
+zh = "共 {n} 项"
+en = "{n} items"
+
+[[message]]
+key = "recycle.empty"
+zh = "空"
+en = "Empty"
+
+[[message]]
+key = "recycle.keepHint"
+zh = "删除后保留 30 天，之后自动清除"
+en = "Kept for 30 days after deletion, then cleared automatically"
+
+[[message]]
+key = "recycle.deep"
+zh = "深度回收站还有 {n} 项"
+en = "Deep recycle bin has {n} more items"
+
+[[message]]
+key = "recycle.restore"
+zh = "恢复"
+en = "Restore"
+
+[[message]]
+key = "recycle.purge"
+zh = "永久删除"
+en = "Delete permanently"
+
+[[message]]
+key = "recycle.emptyTitle"
+zh = "回收站是空的"
+en = "Recycle bin is empty"
+
+[[message]]
+key = "recycle.emptyHint"
+zh = "在「文件」里删除的东西会先放到这里"
+en = "Items deleted in Files land here first"
+
+[[message]]
+key = "recycle.selectAll"
+zh = "全选"
+en = "Select all"
+
+[[message]]
+key = "recycle.deselectAll"
+zh = "取消全选"
+en = "Deselect all"
+
+[[message]]
+key = "recycle.selectPage"
+zh = "全选本页"
+en = "Select page"
+
+[[message]]
+key = "recycle.selectItem"
+zh = "选择 {name}"
+en = "Select {name}"
+
+[[message]]
+key = "recycle.clearing"
+zh = "即将清除"
+en = "Clearing soon"
+
+[[message]]
+key = "recycle.remain"
+zh = "还剩 {n} 天"
+en = "{n} days left"
+
+[[message]]
+key = "recycle.deletedAt"
+zh = "删除于 {time}"
+en = "Deleted {time}"
+
+[[message]]
+key = "recycle.expiresAt"
+zh = "到期 {time}"
+en = "Expires {time}"
+
+[[message]]
+key = "recycle.restoreOne"
+zh = "恢复这项"
+en = "Restore this item"
+
+[[message]]
+key = "recycle.purgeOne"
+zh = "永久删除这项"
+en = "Delete this item permanently"
+
+[[message]]
+key = "recycle.confirmPurge"
+zh = "永久删除这些条目？"
+en = "Delete these items permanently?"
+
+[[message]]
+key = "recycle.confirmRestore"
+zh = "恢复到原目录？"
+en = "Restore to original folder?"
+
+[[message]]
+key = "recycle.confirmCount"
+zh = "共 {n} 项"
+en = "{n} items"
+
+[[message]]
+key = "recycle.confirmList"
+zh = "共 {n} 项：{list}"
+en = "{n} items: {list}"
+
+[[message]]
+key = "recycle.purgeHint"
+zh = "永久删除后无法恢复，也无法再从回收站找回。"
+en = "Permanently deleted items cannot be recovered from the recycle bin."
+
+[[message]]
+key = "recycle.restoreHint"
+zh = "文件会回到删除前所在的目录。"
+en = "Files return to the folder they were deleted from."
+
+[[message]]
+key = "recycle.maxPurge"
+zh = "一次最多永久删除 {n} 项，请分批操作"
+en = "You can permanently delete at most {n} items at a time; work in batches"
+
+[[message]]
+key = "recycle.donePurge"
+zh = "已永久删除 {n} 项"
+en = "Permanently deleted {n} items"
+
+[[message]]
+key = "recycle.doneRestore"
+zh = "已恢复 {n} 项"
+en = "Restored {n} items"
+
+[[message]]
+key = "account.subtitle"
+zh = "容量、会员状态与运行环境"
+en = "Capacity, membership and runtime"
+
+[[message]]
+key = "account.qrLogin"
+zh = "扫码登录"
+en = "Scan to log in"
+
+[[message]]
+key = "account.errorHint"
+zh = "多为登录态过期。点右上角「扫码登录」即可刷新；或更新 KUAKE_COOKIE 后重启。"
+en = "Usually an expired session. Click \"Scan to log in\" above, or update KUAKE_COOKIE and restart."
+
+[[message]]
+key = "account.unknown"
+zh = "未知账号"
+en = "Unknown account"
+
+[[message]]
+key = "account.vipExp"
+zh = "会员到期 {time}"
+en = "VIP until {time}"
+
+[[message]]
+key = "account.capacity"
+zh = "容量"
+en = "Capacity"
+
+[[message]]
+key = "account.remaining"
+zh = "剩余 {size}"
+en = "{size} free"
+
+[[message]]
+key = "account.runtime"
+zh = "运行环境"
+en = "Runtime"
+
+[[message]]
+key = "account.backendVersion"
+zh = "后端版本"
+en = "Backend version"
+
+[[message]]
+key = "account.reading"
+zh = "读取中…"
+en = "Loading…"
+
+[[message]]
+key = "account.kuakePath"
+zh = "kuake 路径"
+en = "kuake path"
+
+[[message]]
+key = "op.list"
+zh = "列出目录"
+en = "List folder"
+
+[[message]]
+key = "op.delete"
+zh = "删除"
+en = "Delete"
+
+[[message]]
+key = "op.batchDelete"
+zh = "批量删除"
+en = "Delete selected"
+
+[[message]]
+key = "op.search"
+zh = "搜索"
+en = "Search"
+
+[[message]]
+key = "op.upload"
+zh = "上传"
+en = "Upload"
+
+[[message]]
+key = "op.create"
+zh = "新建"
+en = "Create"
+
+[[message]]
+key = "op.rename"
+zh = "重命名"
+en = "Rename"
+
+[[message]]
+key = "op.move"
+zh = "移动"
+en = "Move"
+
+[[message]]
+key = "op.copy"
+zh = "复制"
+en = "Copy"
+
+[[message]]
+key = "op.batchMove"
+zh = "批量移动"
+en = "Move selected"
+
+[[message]]
+key = "op.batchCopy"
+zh = "批量复制"
+en = "Copy selected"
+
+[[message]]
+key = "common.noData"
+zh = "后端没有返回数据"
+en = "Backend returned no data"
+
+[[message]]
+key = "op.user"
+zh = "账号信息"
+en = "Account info"
+
+[[message]]
+key = "op.version"
+zh = "kuake 版本"
+en = "kuake version"
+
+[[message]]
+key = "recycle.listOp"
+zh = "回收站列表"
+en = "List recycle bin"
+
+[[message]]
+key = "recycle.listMore"
+zh = "回收站列表（更多）"
+en = "List recycle bin (more)"
+
+[[message]]
+key = "store.readyNative"
+zh = "后端就绪 · 内置原生夸克 API"
+en = "Backend ready · built-in native Quark API"
+
+[[message]]
+key = "store.readyCli"
+zh = "后端就绪 · kuake CLI @ {kuake}"
+en = "Backend ready · kuake CLI @ {kuake}"
+
+[[message]]
+key = "store.handshakeFail"
+zh = "启动握手失败: {msg}"
+en = "Handshake failed: {msg}"
+
+[[message]]
+key = "store.start"
+zh = "▶ {title}"
+en = "▶ {title}"
+
+[[message]]
+key = "store.qrUpdated"
+zh = "{key} 已更新"
+en = "{key} updated"
+
+[[message]]
+key = "store.done"
+zh = "✔ {title} 完成"
+en = "✔ {title} done"
+
+[[message]]
+key = "store.fail"
+zh = "✘ {title}: {msg}"
+en = "✘ {title}: {msg}"
+
+[[message]]
+key = "store.noResult"
+zh = "会话中断：没有收到结果（后端可能已退出）"
+en = "Session ended: no result received (backend may have exited)"
+
+[[message]]
+key = "store.opFailed"
+zh = "操作失败"
+en = "Operation failed"
+
+[[message]]
+key = "store.cancelled"
+zh = "已请求取消"
+en = "Cancellation requested"
+
+[[message]]
+key = "moji.title"
+zh = "漫画书架"
+en = "Comic shelf"
+
+[[message]]
+key = "moji.connecting"
+zh = "正在连接本机服务…"
+en = "Connecting to local service…"
+
+[[message]]
+key = "moji.bootFailed"
+zh = "连不上本机服务"
+en = "Cannot reach the local service"
+
+[[message]]
+key = "moji.subtitle"
+zh = "进度存在本地库，离线也能接着读"
+en = "Progress lives in a local library; reading continues offline"
+
+[[message]]
+key = "moji.refresh"
+zh = "刷新"
+en = "Refresh"
+
+[[message]]
+key = "moji.empty"
+zh = "书架还是空的"
+en = "Your shelf is empty"
+
+[[message]]
+key = "moji.emptyHint"
+zh = "填个标题和总页数，就能开始读"
+en = "Add a title and page count to start reading"
+
+[[message]]
+key = "moji.addBook"
+zh = "加入书架"
+en = "Add"
+
+[[message]]
+key = "moji.added"
+zh = "已加入书架"
+en = "Added to shelf"
+
+[[message]]
+key = "moji.titlePlaceholder"
+zh = "标题，例如 海贼王"
+en = "Title, e.g. One Piece"
+
+[[message]]
+key = "moji.pagesPlaceholder"
+zh = "总页数"
+en = "Pages"
+
+[[message]]
+key = "moji.pages"
+zh = "共 {total} 页"
+en = "{total} pages"
+
+[[message]]
+key = "moji.resumeAt"
+zh = "读到第 {n} 页"
+en = "at page {n}"
+
+[[message]]
+key = "moji.read"
+zh = "继续阅读"
+en = "Continue"
+
+[[message]]
+key = "moji.start"
+zh = "开始阅读"
+en = "Start reading"
+
+[[message]]
+key = "moji.back"
+zh = "回到书架"
+en = "Back"
+
+[[message]]
+key = "moji.prev"
+zh = "上一页"
+en = "Previous"
+
+[[message]]
+key = "moji.next"
+zh = "下一页"
+en = "Next"
+
+[[message]]
+key = "moji.page"
+zh = "第 {n} / {total} 页"
+en = "Page {n} / {total}"
+
+[[message]]
+key = "moji.jumpPlaceholder"
+zh = "跳到页"
+en = "Go to"
+
+[[message]]
+key = "moji.keyboard"
+zh = "键盘 ← / → 翻页"
+en = "Arrow keys turn pages"
+
+[[message]]
+key = "moji.previewNote"
+zh = "页码占位：真页图像随 CBZ 支持一起接入"
+en = "Placeholder: real page images arrive with CBZ support"
+
+[[message]]
+key = "moji.prefetch"
+zh = "预取后 {n} 页"
+en = "Prefetch next {n}"
+
+[[message]]
+key = "moji.prefetched"
+zh = "已登记 {n} 页缓存"
+en = "Queued {n} pages"
+
+[[message]]
+key = "moji.prefetchPlan"
+zh = "本次预取页码：{pages}"
+en = "Prefetched pages: {pages}"
+
+[[message]]
+key = "moji.cachedPages"
+zh = "缓存 {n} / {total} 页"
+en = "{n} / {total} cached"
+
+[[message]]
+key = "moji.cacheUnknown"
+zh = "缓存账本不可用"
+en = "Cache ledger unavailable"
+
+[[message]]
+key = "moji.cacheUsage"
+zh = "缓存 {used} / {max}"
+en = "Cache {used} / {max}"
+
+[[message]]
+key = "moji.offlineReady"
+zh = "离线可读"
+en = "Offline ready"
+
+[[message]]
+key = "moji.onlineOnly"
+zh = "仅在线"
+en = "Online only"
+
+[[message]]
+key = "moji.kindComic"
+zh = "漫画"
+en = "Comic"
+
+[[message]]
+key = "moji.kindMusic"
+zh = "音乐"
+en = "Music"
+
+[[message]]
+key = "moji.needTitleAndPages"
+zh = "标题和页数都要填"
+en = "Title and page count are both required"
+
+[[message]]
+key = "moji.err"
+zh = "操作失败：{msg}"
+en = "Failed: {msg}"
+
+[[message]]
+key = "moji.swapTitle"
+zh = "P2P 换页（直连）"
+en = "P2P page swap (direct)"
+
+[[message]]
+key = "moji.swapHint"
+zh = "两段文本自己传给对方，连上之后页走 WebRTC DataChannel，不经过服务器"
+en = "Swap two SDP strings by hand; pages then flow over a WebRTC DataChannel"
+
+[[message]]
+key = "moji.swapOn"
+zh = "已连接"
+en = "connected"
+
+[[message]]
+key = "moji.swapHandshaking"
+zh = "握手中"
+en = "handshaking"
+
+[[message]]
+key = "moji.swapOff"
+zh = "未连接"
+en = "offline"
+
+[[message]]
+key = "moji.swapHost"
+zh = "发起方"
+en = "host"
+
+[[message]]
+key = "moji.swapGuest"
+zh = "加入方"
+en = "guest"
+
+[[message]]
+key = "moji.swapMakeOffer"
+zh = "生成邀请"
+en = "create invite"
+
+[[message]]
+key = "moji.swapOfferReady"
+zh = "邀请已生成，复制给对方"
+en = "Invite ready, send it over"
+
+[[message]]
+key = "moji.swapOfferPlaceholder"
+zh = "SDP（一长串 JSON，粘进来就行）"
+en = "SDP (a blob of JSON)"
+
+[[message]]
+key = "moji.swapPasteAnswer"
+zh = "对方回传的 answer"
+en = "answer from the peer"
+
+[[message]]
+key = "moji.swapPasteOffer"
+zh = "对方给你的 offer"
+en = "offer from the host"
+
+[[message]]
+key = "moji.swapAnswerPlaceholder"
+zh = "answer 文本"
+en = "answer blob"
+
+[[message]]
+key = "moji.swapCopy"
+zh = "复制"
+en = "copy"
+
+[[message]]
+key = "moji.copyFailed"
+zh = "复制不了，手动选中复制吧"
+en = "Copy failed, select and copy manually"
+
+[[message]]
+key = "moji.swapAccept"
+zh = "接受邀请"
+en = "accept invite"
+
+[[message]]
+key = "moji.swapAnswerReady"
+zh = "answer 已生成，交回发起方"
+en = "Answer ready, send it back"
+
+[[message]]
+key = "moji.swapFinish"
+zh = "完成握手"
+en = "finish handshake"
+
+[[message]]
+key = "moji.swapFinished"
+zh = "answer 已应用，等通道打开"
+en = "Answer applied, waiting for the channel"
+
+[[message]]
+key = "moji.swapBook"
+zh = "书 id"
+en = "book id"
+
+[[message]]
+key = "moji.swapPage"
+zh = "页"
+en = "page"
+
+[[message]]
+key = "moji.swapWant"
+zh = "要这一页"
+en = "request page"
+
+[[message]]
+key = "moji.swapWanted"
+zh = "已请求第 {page} 页"
+en = "requested page {page}"
+
+[[message]]
+key = "moji.swapWantRejected"
+zh = "对端缓冲满了，稍后再试"
+en = "peer buffer full, retry later"
+
+[[message]]
+key = "moji.swapStats"
+zh = "对方要过 {wants} 页 / 我给过 {served} 页 / 已收 {got} 页"
+en = "wants {wants} / served {served} / received {got}"
+
+[[message]]
+key = "moji.swapLog"
+zh = "会话日志"
+en = "session log"
+
+[[message]]
+key = "moji.import"
+zh = "导入 CBZ"
+en = "Import CBZ"
+
+[[message]]
+key = "moji.importPlaceholder"
+zh = "CBZ 路径，例如 /home/me/漫画/海贼王 第01卷.cbz"
+en = "CBZ path, e.g. /home/me/comics/vol1.cbz"
+
+[[message]]
+key = "moji.importHint"
+zh = "只认本机 zip 里的图片页，导出 PDF/EPUB 见文档"
+en = "Packs images inside a local zip; see docs for PDF/EPUB"
+
+[[message]]
+key = "moji.importEmpty"
+zh = "先填 CBZ 路径"
+en = "Enter a CBZ path first"
+
+[[message]]
+key = "moji.imported"
+zh = "已导入《{title}》，共 {pages} 页"
+en = "Imported {title} ({pages} pages)"

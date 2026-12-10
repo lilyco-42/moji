@@ -9,4 +9,3 @@ dist
 .inspect
 *.log
 /frontend/node_modules
-/frontend/locales
