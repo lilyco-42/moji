@@ -1,0 +1,92 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: rust
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rust
+
+      - name: fmt
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test --workspace
+
+      - name: test（内核全开：http/sqlite/p2p/openapi）
+        run: cargo test -p moji-reader-core --features p2p,sqlite,http,openapi
+
+      # 契约快照过期 = 前端生成的类型过期，直接红掉
+      - name: OpenAPI 契约快照一致
+        run: |
+          set -euo pipefail
+          cargo run -q -p moji-reader-core --features openapi --example dump_openapi > "$RUNNER_TEMP/openapi.json"
+          diff -u specs/openapi.json "$RUNNER_TEMP/openapi.json"
+
+  frontend:
+    name: frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: 安装依赖
+        working-directory: frontend
+        run: bun install --frozen-lockfile
+
+      - name: 类型检查
+        working-directory: frontend
+        run: bun run typecheck
+
+      - name: 文案与生成物一致
+        working-directory: frontend
+        run: bun run i18n:check
+
+      - name: 构建
+        working-directory: frontend
+        run: bun run build
+
+  android:
+    name: android-jni
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+
+      # JNI 壳只做类型检查：真正的 .so 要 NDK 工具链，本机/发版时才编
+      - name: 类型检查（JNI 壳）
+        working-directory: android
+        run: cargo check
