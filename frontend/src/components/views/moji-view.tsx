@@ -6,9 +6,12 @@ import {
   BookOpen,
   Bookmark,
   CloudDownload,
+  FolderSearch,
   HardDriveDownload,
   Plus,
   RefreshCw,
+  Search,
+  Trash2,
   WifiOff,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -17,6 +20,13 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useI18n } from "@/lib/i18n";
@@ -26,14 +36,19 @@ import {
   fetchPrefetch,
   fetchEnv,
   fetchShelf,
+  importBatch,
   importCbz,
   pageUrl,
+  removeBook,
   saveProgress,
+  scanDir,
   type Book,
   type CacheBody,
   type EnvBody,
+  type ScanEntry,
   type ShelfBody,
 } from "@/lib/moji";
+import { arrangeBooks, type SortMode } from "@/lib/shelf-sort";
 import { cn } from "@/lib/utils";
 
 /** 预取的页数：6 页是「一屏翻两下」的量，再多对首屏延迟没帮助 */
@@ -54,6 +69,8 @@ export function MojiView() {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [openId, setOpenId] = React.useState<string | null>(null);
+  const [query, setQuery] = React.useState("");
+  const [sort, setSort] = React.useState<SortMode>("recent");
 
   const reload = React.useCallback(async () => {
     setLoading(true);
@@ -84,6 +101,12 @@ export function MojiView() {
   );
 
   const open = shelf?.books.find((b) => b.id === openId) ?? null;
+
+  /** 过滤 + 排序在 lib 里（能单测）：最近阅读 / 书名 / 页数。 */
+  const visible = React.useMemo(
+    () => arrangeBooks(shelf?.books ?? [], { query, sort, progress: shelf?.progress }),
+    [shelf, query, sort],
+  );
 
   if (open) {
     return (
@@ -131,6 +154,34 @@ export function MojiView() {
         </Card>
       ) : null}
 
+      <ScanPanel
+        onImported={() => void reload()}
+        t={t}
+      />
+
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative min-w-48 flex-1">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t("moji.search")}
+            className="pl-8"
+            aria-label={t("moji.search")}
+          />
+        </div>
+        <Select value={sort} onValueChange={(v) => setSort(v as SortMode)}>
+          <SelectTrigger className="w-36" aria-label={t("moji.sortRecent")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="recent">{t("moji.sortRecent")}</SelectItem>
+            <SelectItem value="title">{t("moji.sortTitle")}</SelectItem>
+            <SelectItem value="pages">{t("moji.sortPages")}</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
       <AddBookForm
         onAdded={() => {
           toast.success(t("moji.added"));
@@ -156,14 +207,32 @@ export function MojiView() {
         </Card>
       ) : null}
 
+      {shelf && shelf.books.length > 0 && visible.length === 0 ? (
+        <Card className="border-dashed">
+          <CardContent className="py-6 text-center text-xs text-muted-foreground">
+            {t("moji.noMatch")}
+          </CardContent>
+        </Card>
+      ) : null}
+
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {shelf?.books.map((book) => (
+        {visible.map((book) => (
           <BookCard
             key={book.id}
             book={book}
             page={progressOf(book.id)}
             cache={perBook[book.id] ?? null}
             onOpen={() => setOpenId(book.id)}
+            onRemove={async () => {
+              if (!window.confirm(t("moji.deleteConfirm", { title: book.title }))) return;
+              try {
+                await removeBook(book.id);
+                toast.success(t("moji.deleted", { title: book.title }));
+                void reload();
+              } catch (err) {
+                toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+              }
+            }}
             t={t}
           />
         ))}
@@ -179,45 +248,82 @@ function BookCard({
   page,
   cache,
   onOpen,
+  onRemove,
   t,
 }: {
   book: Book;
   page: number;
   cache: CacheBody | null;
   onOpen: () => void;
+  onRemove: () => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }) {
   const percent = book.pages > 0 ? Math.min(100, Math.round((page / book.pages) * 100)) : 0;
+  // 封面就是第 1 页：后端只递字节，解码交给浏览器；懒加载避免一次拉满整架
+  const [coverOk, setCoverOk] = React.useState(true);
   return (
-    <Card className="transition-colors hover:border-primary/40">
-      <CardHeader className="gap-1 pb-2">
-        <div className="flex items-start justify-between gap-2">
-          <CardTitle className="truncate text-sm">{book.title}</CardTitle>
-          <Badge variant="outline" className="shrink-0 text-[10px]">
-            {book.kind === "comic" ? t("moji.kindComic") : t("moji.kindMusic")}
-          </Badge>
-        </div>
-        <CardDescription className="text-xs">
-          {t("moji.pages", { total: book.pages })}
-          {page > 0 ? ` · ${t("moji.resumeAt", { n: page })}` : ""}
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-2">
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-          <div className="h-full rounded-full bg-primary transition-all" style={{ width: `${percent}%` }} />
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] text-muted-foreground">
+    <Card className="overflow-hidden transition-colors hover:border-primary/40">
+      <div className="flex gap-3 p-3">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="relative size-24 shrink-0 overflow-hidden rounded-md border bg-muted"
+          aria-label={t("moji.read")}
+        >
+          {coverOk ? (
+            <img
+              src={pageUrl(book.id, 1)}
+              alt=""
+              loading="lazy"
+              className="size-full object-cover"
+              onError={() => setCoverOk(false)}
+            />
+          ) : (
+            <span className="flex size-full items-center justify-center">
+              <BookOpen className="size-6 text-muted-foreground" />
+            </span>
+          )}
+        </button>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex items-start justify-between gap-2">
+            <CardTitle className="truncate text-sm">{book.title}</CardTitle>
+            <Badge variant="outline" className="shrink-0 text-[10px]">
+              {book.kind === "comic" ? t("moji.kindComic") : t("moji.kindMusic")}
+            </Badge>
+          </div>
+          <CardDescription className="truncate whitespace-nowrap text-xs">
+            {t("moji.pages", { total: book.pages })}
+            {page > 0 ? ` · ${t("moji.resumeAt", { n: page })}` : ""}
+          </CardDescription>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+            <div
+              className="h-full rounded-full bg-primary transition-all"
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+          <span className="block truncate text-[11px] text-muted-foreground">
             {cache
               ? t("moji.cachedPages", { n: cache.pages, total: cache.total })
               : t("moji.cacheUnknown")}
           </span>
-          <Button size="sm" variant="secondary" onClick={onOpen}>
-            <Bookmark className="size-3.5" />
-            {page > 0 ? t("moji.read") : t("moji.start")}
-          </Button>
+          <div className="flex items-center justify-end gap-1">
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8 text-muted-foreground hover:text-destructive"
+                onClick={onRemove}
+                aria-label={t("moji.deleteBook")}
+                title={t("moji.deleteBook")}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            <Button size="sm" variant="secondary" onClick={onOpen}>
+              <Bookmark className="size-3.5" />
+              {page > 0 ? t("moji.read") : t("moji.start")}
+            </Button>
+          </div>
         </div>
-      </CardContent>
+      </div>
     </Card>
   );
 }
@@ -490,5 +596,164 @@ function Reader({
         </p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * 目录批量导入：扫一个目录 → 勾选 → 一次导入。
+ *
+ * 为什么是「先扫再选」而不是「给个目录直接全导」：漫画目录里通常混着没下完的包、
+ * 别人的压缩包、甚至是 `.zip` 别的用途。让用户看见页数再决定，比导完再删省事。
+ */
+function ScanPanel({
+  onImported,
+  t,
+}: {
+  onImported: () => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}) {
+  const [dir, setDir] = React.useState("");
+  const [entries, setEntries] = React.useState<ScanEntry[] | null>(null);
+  const [picked, setPicked] = React.useState<Record<string, boolean>>({});
+  const [scanning, setScanning] = React.useState(false);
+  const [importing, setImporting] = React.useState(false);
+  const [scannedDir, setScannedDir] = React.useState("");
+
+  const scan = async () => {
+    const raw = dir.trim();
+    if (!raw) {
+      toast.error(t("moji.importEmpty"));
+      return;
+    }
+    setScanning(true);
+    try {
+      const body = await scanDir(raw);
+      setEntries(body.files);
+      setScannedDir(body.dir);
+      // 已在书架的默认不勾，避免手一滑就重复导
+      setPicked(
+        Object.fromEntries(body.files.filter((f) => !f.on_shelf).map((f) => [f.path, true])),
+      );
+      if (body.files.length === 0) toast.message(t("moji.scanEmpty"));
+    } catch (err) {
+      toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+      setEntries(null);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const selected = Object.entries(picked)
+    .filter(([, on]) => on)
+    .map(([path]) => path);
+
+  const doImport = async () => {
+    if (selected.length === 0) return;
+    setImporting(true);
+    try {
+      const results = await importBatch(selected);
+      const ok = results.filter((r) => r.book).length;
+      const fail = results.length - ok;
+      if (fail === 0) toast.success(t("moji.importDone", { ok, fail }));
+      else toast.error(t("moji.importDone", { ok, fail }));
+      onImported();
+      // 重新扫一次：刚才导入的那些应当变成「已在书架」
+      const body = await scanDir(scannedDir);
+      setEntries(body.files);
+      setPicked(
+        Object.fromEntries(body.files.filter((f) => !f.on_shelf).map((f) => [f.path, true])),
+      );
+    } catch (err) {
+      toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const toggle = (path: string) =>
+    setPicked((prev) => ({ ...prev, [path]: !prev[path] }));
+
+  const allOn = entries != null && entries.length > 0 && entries.every((f) => !f.on_shelf ? picked[f.path] : true);
+
+  return (
+    <Card>
+      <CardHeader className="gap-1 pb-2">
+        <CardTitle className="flex items-center gap-2 text-sm">
+          <FolderSearch className="size-4 text-muted-foreground" />
+          {t("moji.scanTitle")}
+        </CardTitle>
+        <CardDescription className="text-xs">{t("moji.scanHint")}</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        <div className="flex flex-wrap gap-2">
+          <Input
+            value={dir}
+            onChange={(e) => setDir(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void scan();
+            }}
+            placeholder={t("moji.scanPlaceholder")}
+            className="min-w-48 flex-1 font-mono text-xs"
+            aria-label={t("moji.scanPlaceholder")}
+          />
+          <Button variant="outline" onClick={() => void scan()} disabled={scanning}>
+            <FolderSearch className={cn("size-4", scanning && "animate-pulse")} />
+            {scanning ? t("moji.scanning") : t("moji.scan")}
+          </Button>
+        </div>
+
+        {entries != null ? (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+              <span>
+                {t("moji.scanFound", { n: entries.length })} · {t("moji.selected", { n: selected.length })}
+              </span>
+              <button
+                type="button"
+                className="rounded px-1.5 py-0.5 hover:bg-muted"
+                onClick={() =>
+                  setPicked(
+                    Object.fromEntries(
+                      entries.filter((f) => !f.on_shelf).map((f) => [f.path, !allOn]),
+                    ),
+                  )
+                }
+              >
+                {t("moji.selectAll")}
+              </button>
+            </div>
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-1">
+              {entries.map((f) => (
+                <label
+                  key={f.path}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted/60",
+                    f.on_shelf && "opacity-50",
+                  )}
+                >
+                  <input
+                    type="checkbox"
+                    className="size-3.5 accent-primary"
+                    checked={f.on_shelf ? false : Boolean(picked[f.path])}
+                    disabled={f.on_shelf}
+                    onChange={() => toggle(f.path)}
+                  />
+                  <span className="min-w-0 flex-1 truncate" title={f.path}>
+                    {f.title}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                    {f.on_shelf ? t("moji.onShelf") : `${f.pages}p · ${formatBytes(f.bytes)}`}
+                  </span>
+                </label>
+              ))}
+            </div>
+            <Button onClick={() => void doImport()} disabled={importing || selected.length === 0}>
+              <Plus className="size-4" />
+              {importing ? t("moji.importing") : t("moji.importSelected")}
+            </Button>
+          </div>
+        ) : null}
+      </CardContent>
+    </Card>
   );
 }

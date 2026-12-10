@@ -1701,3 +1701,108 @@ en = "Enter a CBZ path first"
 key = "moji.imported"
 zh = "已导入《{title}》，共 {pages} 页"
 en = "Imported {title} ({pages} pages)"
+
+[[message]]
+key = "moji.search"
+zh = "搜书名…"
+en = "Search titles…"
+
+[[message]]
+key = "moji.sortRecent"
+zh = "最近阅读"
+en = "Recently read"
+
+[[message]]
+key = "moji.sortTitle"
+zh = "书名"
+en = "Title"
+
+[[message]]
+key = "moji.sortPages"
+zh = "页数"
+en = "Pages"
+
+[[message]]
+key = "moji.noMatch"
+zh = "没有匹配的书"
+en = "No matching books"
+
+[[message]]
+key = "moji.scanTitle"
+zh = "从目录批量导入"
+en = "Import from a folder"
+
+[[message]]
+key = "moji.scanHint"
+zh = "扫一个目录（含子目录），勾选要加的漫画包"
+en = "Scan a folder (recursively) and pick the archives to add"
+
+[[message]]
+key = "moji.scanPlaceholder"
+zh = "目录，例如 /home/me/漫画"
+en = "Folder, e.g. /home/me/comics"
+
+[[message]]
+key = "moji.scan"
+zh = "扫描"
+en = "Scan"
+
+[[message]]
+key = "moji.scanning"
+zh = "扫描中…"
+en = "Scanning…"
+
+[[message]]
+key = "moji.scanEmpty"
+zh = "这个目录里没有可导入的 CBZ"
+en = "No importable CBZ in that folder"
+
+[[message]]
+key = "moji.scanFound"
+zh = "找到 {n} 本"
+en = "Found {n}"
+
+[[message]]
+key = "moji.onShelf"
+zh = "已在书架"
+en = "On shelf"
+
+[[message]]
+key = "moji.selectAll"
+zh = "全选"
+en = "Select all"
+
+[[message]]
+key = "moji.selected"
+zh = "已选 {n} 本"
+en = "{n} selected"
+
+[[message]]
+key = "moji.importSelected"
+zh = "导入所选"
+en = "Import selected"
+
+[[message]]
+key = "moji.importing"
+zh = "导入中…"
+en = "Importing…"
+
+[[message]]
+key = "moji.importDone"
+zh = "导入完成：成功 {ok} 本，失败 {fail} 本"
+en = "Done: {ok} imported, {fail} failed"
+
+[[message]]
+key = "moji.deleteBook"
+zh = "删除"
+en = "Remove"
+
+[[message]]
+key = "moji.deleteConfirm"
+zh = "从书架删除《{title}》？进度与缓存会一起清掉，源文件不动。"
+en = "Remove “{title}” from the shelf? Progress and cache go with it; the source file stays."
+
+[[message]]
+key = "moji.deleted"
+zh = "已删除《{title}》"
+en = "Removed “{title}”"

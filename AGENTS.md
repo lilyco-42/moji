@@ -24,9 +24,17 @@
 
 ```bash
 cargo fmt --all
-cargo test --workspace                                     # 76 项
-cargo test -p moji-reader-core --features p2p,sqlite,http,openapi
+cargo test --workspace                                     # 83 项（8 + 70 + 5）
+cargo test -p moji-reader-core --features p2p,sqlite,http,openapi   # 70 项
 cargo clippy --workspace --all-targets -- -D warnings
+```
+
+前端（`frontend/`）：
+
+```bash
+bun run typecheck && bun run test && bun run build         # 8 项纯函数测试
+bun run i18n:check                                        # 生成物与 messages.toml 一致
+bun run api:check                                         # 类型与 specs/openapi.json 一致
 ```
 
 前端（`frontend/`）改完必须重建再验：`moji-server` 喂的是构建产物，不是源码。
@@ -56,12 +64,13 @@ cargo run -p moji-reader-core --features openapi --example dump_openapi > specs/
 | 想改 | 改这里 |
 | --- | --- |
 | 书架/进度/缓存账本 | `crates/moji-reader-core/src/store.rs`（改表要升 `SCHEMA_VERSION`） |
-| CBZ/OPDS 导入 | `crates/moji-reader-core/src/library.rs` |
+| CBZ/OPDS 导入、目录扫描 | `crates/moji-reader-core/src/library.rs`（`scan` 列页 / `scan_dir` 找包） |
 | 缓存淘汰 | `crates/moji-reader-core/src/lib.rs::Cache::plan_evict` |
 | P2P 换页 | `crates/moji-reader-core/src/p2p.rs` |
 | NAT 穿透（STUN/TURN） | `crates/moji-reader-core/src/stun.rs`、`turn.rs` |
 | HTTP 契约 | `crates/moji-reader-core/src/http.rs` + 重导 spec |
-| 本机服务/令牌闸 | `crates/moji-server/src/main.rs` |
+| 书架前端（搜索/排序/封面/删除） | `frontend/src/components/views/moji-view.tsx` |
+| 本机服务/令牌闸 | `crates/moji-server/src/lib.rs` |
 | 深链协议 | `crates/kuake-protocol/src/lib.rs` + `include/kuake_protocol.h` |
 | Electron 壳 | `apps/electron/src/main.js`、`electron-builder.yml` |
 | Android 壳 | `android/src/lib.rs`（JNI）、`android/app/src/main/AndroidManifest.xml` |

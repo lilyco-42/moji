@@ -191,6 +191,100 @@ pub fn book_id_from_path(path: &Path) -> (String, String) {
     (id, stem)
 }
 
+/// 扫描目录时找到的一个可导入文件。
+///
+/// `pages` 是**真打开过一次**数出来的页数：只读目录项的话，用户点「导入」才发现
+/// 不是 zip / 没有图片，体验很差。代价是每个条目多一次 zip 目录读取（不解压图片）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FoundFile {
+    /// 绝对路径
+    pub path: String,
+    /// 文件名去掉扩展名（导入后就是书名）
+    pub title: String,
+    /// 容器字节数
+    pub bytes: u64,
+    /// 页数（已经过自然序整理）
+    pub pages: u32,
+    /// 预估 id —— 与 `book_id_from_path` 一致，前端可以据此判断「已在书架」
+    pub book: String,
+}
+
+/// 默认扫描深度（含起始目录）。
+pub const SCAN_DEFAULT_DEPTH: u32 = 4;
+/// 默认最多返回多少个文件：一次扫几万个条目会卡住界面，也让用户失去意义。
+pub const SCAN_DEFAULT_LIMIT: usize = 500;
+
+fn is_archive(path: &Path) -> bool {
+    matches!(
+        ext_of(&path.to_string_lossy()).as_deref(),
+        Some("cbz") | Some("zip")
+    )
+}
+
+/// 递归扫一个目录，列出**现在就能导入**的漫画包（按书名自然序）。
+///
+/// 跳过：隐藏目录（`.` 开头）、macOS 的 `__MACOSX`、以及打不开/没有图片的 zip。
+/// 只认 `.cbz`/`.zip` —— `.cbr` 需要 RAR 解码，现在没有，列出来只会让用户点一次失望。
+pub fn scan_dir(dir: &Path, depth: u32, limit: usize) -> Result<Vec<FoundFile>, ReaderError> {
+    if !dir.is_dir() {
+        return Err(ReaderError::Config(format!("不是目录：{}", dir.display())));
+    }
+    let limit = limit.max(1);
+    let mut out: Vec<FoundFile> = Vec::new();
+    let mut queue: std::collections::VecDeque<(PathBuf, u32)> = std::collections::VecDeque::new();
+    queue.push_back((dir.to_path_buf(), 0));
+
+    while let Some((cur, level)) = queue.pop_front() {
+        if out.len() >= limit {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        let mut children: Vec<PathBuf> = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name == "__MACOSX" {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                if level < depth {
+                    children.push(path);
+                }
+                continue;
+            }
+            if !meta.is_file() || !is_archive(&path) {
+                continue;
+            }
+            // 打不开的数不出页数：直接跳过，别把半成品塞进列表
+            let Ok(pages) = scan(&path) else {
+                continue;
+            };
+            let (book, title) = book_id_from_path(&path);
+            out.push(FoundFile {
+                path: path.to_string_lossy().to_string(),
+                title,
+                bytes: meta.len(),
+                pages: pages.len() as u32,
+                book,
+            });
+            if out.len() >= limit {
+                break;
+            }
+        }
+        // 目录顺序由文件系统决定，排一下才能让「扫两次结果一样」
+        children.sort();
+        for child in children {
+            queue.push_back((child, level + 1));
+        }
+    }
+
+    out.sort_by_key(|f| natural_key(&f.title));
+    Ok(out)
+}
+
 /// FNV-1a 64：够稳、够短，不引第三方哈希库。
 fn fnv1a(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -242,7 +336,12 @@ mod tests {
 
     /// 造一个 CBZ：故意乱序写入，验证排序看的是文件名而不是条目顺序。
     fn make_cbz(dir: &Path, entries: &[(&str, &[u8])]) -> PathBuf {
-        let path = dir.join("test.cbz");
+        make_cbz_named(dir, "test.cbz", entries)
+    }
+
+    fn make_cbz_named(dir: &Path, name: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+        std::fs::create_dir_all(dir).expect("mkdir");
+        let path = dir.join(name);
         let file = File::create(&path).expect("create");
         let mut zw = zip::ZipWriter::new(file);
         for (name, data) in entries {
@@ -315,6 +414,64 @@ mod tests {
         assert_eq!(en, "one-piece-vol-1");
         assert_eq!(en_title, "One Piece Vol 1");
         assert!(Id::new(&id).is_ok(), "兜底 id 必须能过 Id 校验");
+    }
+
+    #[test]
+    fn scan_dir_finds_archives_recursively_and_skips_junk() {
+        let root = tmp_dir("scan-dir");
+        let sub = root.join("sub");
+        let deep = sub.join("deep");
+        let hidden = root.join(".git");
+        make_cbz_named(&root, "01 海贼王.cbz", &[("1.jpg", b"a")]);
+        make_cbz_named(
+            &sub,
+            "02 进击的巨人.cbz",
+            &[("1.jpg", b"b"), ("2.jpg", b"c")],
+        );
+        make_cbz_named(&deep, "03 灌篮高手.zip", &[("1.png", b"d")]);
+        // 这些都不该出现在结果里
+        make_cbz_named(&hidden, "99 隐藏.cbz", &[("1.jpg", b"e")]);
+        std::fs::write(root.join("readme.txt"), b"not a comic").expect("write");
+        std::fs::write(sub.join("broken.cbz"), b"PK not really").expect("write");
+
+        let found = scan_dir(&root, 4, 100).expect("scan_dir");
+        let titles: Vec<&str> = found.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(titles, vec!["01 海贼王", "02 进击的巨人", "03 灌篮高手"]);
+        assert_eq!(found[1].pages, 2);
+        assert!(found[1].bytes > 0);
+        assert!(found[0].book.starts_with("book-"), "中文书名走哈希 id");
+        // 结果可复现：扫两次拿到一样的顺序
+        let again = scan_dir(&root, 4, 100).expect("scan_dir twice");
+        assert_eq!(found, again);
+    }
+
+    #[test]
+    fn scan_dir_respects_depth_and_limit() {
+        let root = tmp_dir("scan-depth");
+        make_cbz_named(&root, "top.cbz", &[("1.jpg", b"a")]);
+        make_cbz_named(&root.join("l1"), "mid.cbz", &[("1.jpg", b"b")]);
+        make_cbz_named(&root.join("l1/l2"), "deep.cbz", &[("1.jpg", b"c")]);
+
+        // depth = 0：只看起始目录
+        let shallow = scan_dir(&root, 0, 100).expect("depth 0");
+        assert_eq!(shallow.len(), 1);
+        assert_eq!(shallow[0].title, "top");
+
+        // depth = 1：起始目录 + 一层子目录
+        let one = scan_dir(&root, 1, 100).expect("depth 1");
+        assert_eq!(one.len(), 2);
+
+        // limit 生效
+        let limited = scan_dir(&root, 8, 1).expect("limit");
+        assert_eq!(limited.len(), 1);
+    }
+
+    #[test]
+    fn scan_dir_rejects_non_directory() {
+        let root = tmp_dir("scan-notdir");
+        let file = make_cbz(&root, &[("1.jpg", b"a")]);
+        let err = scan_dir(&file, 4, 10).expect_err("文件不是目录");
+        assert!(err.to_string().contains("不是目录"), "{err}");
     }
 
     #[test]

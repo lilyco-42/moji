@@ -64,6 +64,10 @@ jobs:
         working-directory: frontend
         run: bun run typecheck
 
+      - name: 单元测试
+        working-directory: frontend
+        run: bun run test
+
       - name: 文案与生成物一致
         working-directory: frontend
         run: bun run i18n:check

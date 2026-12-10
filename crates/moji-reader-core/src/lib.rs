@@ -94,6 +94,17 @@ impl Shelf {
         }
     }
 
+    /// 从书架移除一本书（连同它的进度）。不存在就报错，不静默成功。
+    pub fn remove(&mut self, id: &Id) -> Result<Book, ReaderError> {
+        let at = self
+            .books
+            .iter()
+            .position(|b| &b.id == id)
+            .ok_or_else(|| ReaderError::UnknownBook(id.to_string()))?;
+        self.progress.retain(|p| &p.book != id);
+        Ok(self.books.remove(at))
+    }
+
     pub fn get(&self, id: &Id) -> Result<&Book, ReaderError> {
         self.books
             .iter()
