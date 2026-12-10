@@ -18,7 +18,12 @@ export interface paths {
         delete: operations["delete_book"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * 改书名
+         * @description id 已经写进缓存账本与进度，改名另起 id 会丢进度。系列分组按书名推导，
+         *     所以改名会顺带把这本书挪到别的系列——这是预期行为，不是副作用。
+         */
+        patch: operations["rename_book"];
         trace?: never;
     };
     "/api/reader/cache": {
@@ -451,6 +456,11 @@ export interface components {
         } | {
             Range: string;
         };
+        /** @description 改书名的请求体。 */
+        RenameBody: {
+            /** @description 新书名（去首尾空白后不能为空） */
+            title: string;
+        };
         ScanBody: {
             /** Format: int32 */
             depth: number;
@@ -538,6 +548,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
+    rename_book: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 书 id */
+                book: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameBody"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Book"];
+                };
             };
             404: {
                 headers: {

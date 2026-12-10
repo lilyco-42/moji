@@ -1846,3 +1846,18 @@ en = "Unread"
 key = "moji.seriesReadAt"
 zh = "读到 {title} 第 {n} 页"
 en = "At {title} p.{n}"
+
+[[message]]
+key = "moji.rename"
+zh = "改名"
+en = "Rename"
+
+[[message]]
+key = "moji.renamePrompt"
+zh = "《{title}》的新书名（改完会按新名字重新归组）"
+en = "New title for “{title}” (regroups by the new name)"
+
+[[message]]
+key = "moji.renamed"
+zh = "已改名为《{title}》"
+en = "Renamed to “{title}”"

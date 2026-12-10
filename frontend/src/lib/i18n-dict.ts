@@ -374,6 +374,9 @@ export const ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ["moji.volumes", "{n} 卷", "{n} vols"],
   ["moji.seriesUnread", "未读", "Unread"],
   ["moji.seriesReadAt", "读到 {title} 第 {n} 页", "At {title} p.{n}"],
+  ["moji.rename", "改名", "Rename"],
+  ["moji.renamePrompt", "《{title}》的新书名（改完会按新名字重新归组）", "New title for “{title}” (regroups by the new name)"],
+  ["moji.renamed", "已改名为《{title}》", "Renamed to “{title}”"],
 ];
 
 export const zh: Record<string, string> = Object.fromEntries(ROWS.map(([k, z]) => [k, z]));

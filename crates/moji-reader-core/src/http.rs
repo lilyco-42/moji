@@ -58,6 +58,18 @@ pub struct ReaderState {
     pub swap: SwapRuntime,
 }
 
+/// 单帧上限：`p2p` 打开时用换页模块的定义，否则给同一个数值的兜底（env 接口要报它）。
+fn default_frame_bytes() -> usize {
+    #[cfg(feature = "p2p")]
+    {
+        crate::p2p::DEFAULT_MAX_FRAME
+    }
+    #[cfg(not(feature = "p2p"))]
+    {
+        32 * 1024
+    }
+}
+
 impl Default for ReaderState {
     fn default() -> Self {
         Self {
@@ -65,7 +77,7 @@ impl Default for ReaderState {
             cache: Cache::default(),
             ahead_pages: 5,
             max_bytes: 4 * 1024 * 1024 * 1024,
-            frame_bytes: crate::p2p::DEFAULT_MAX_FRAME,
+            frame_bytes: default_frame_bytes(),
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
@@ -537,6 +549,35 @@ async fn get_scan(
         depth,
         files,
     }))
+}
+
+/// 改书名的请求体。
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct RenameBody {
+    /// 新书名（去首尾空白后不能为空）
+    pub title: String,
+}
+
+/// 改书名：id 不动，只改标题。
+///
+/// id 已经写进缓存账本与进度，改名另起 id 会丢进度。系列分组按书名推导，
+/// 所以改名会顺带把这本书挪到别的系列——这是预期行为，不是副作用。
+#[cfg_attr(feature = "openapi", utoipa::path(patch, path = "/api/reader/book/{book}", tag = "library",
+    summary = "改书名",
+    params(("book" = String, Path, description = "书 id")),
+    request_body = RenameBody,
+    responses((status = 200, body = Book), (status = 404, body = ReaderError))))]
+async fn rename_book(
+    State(st): State<Shared>,
+    Path(book): Path<String>,
+    Json(body): Json<RenameBody>,
+) -> Result<Json<Book>, ReaderError> {
+    let id = parse_id(&book)?;
+    let mut g = st.write().await;
+    let renamed = g.shelf.rename(&id, &body.title)?;
+    g.persist()?;
+    Ok(Json(renamed))
 }
 
 /// 删一本书：书架、进度、缓存账本与缓存文件一起清。
@@ -1176,7 +1217,10 @@ pub fn router(state: Shared) -> Router {
         .route("/api/reader/import", post(import_book))
         .route("/api/reader/import/batch", post(import_batch))
         .route("/api/reader/scan", get(get_scan))
-        .route("/api/reader/book/{book}", delete(delete_book))
+        .route(
+            "/api/reader/book/{book}",
+            delete(delete_book).patch(rename_book),
+        )
         .route("/api/reader/page", get(get_page))
         .route("/opds", get(get_opds));
     // 契约文档：只在 openapi feature 下挂，生产二进制默认不带。
@@ -2098,6 +2142,70 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    /// 改书名：只动 title，id 不变；空标题与不存在的书各自报错。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn rename_book_keeps_id_and_rejects_blank() {
+        let home = tmp_home("rename");
+        let app = app_with_store(&home);
+
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/shelf",
+                r#"{"id":"op","title":"海贼王 第01卷","pages":3,"kind":"comic"}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT, "{body}");
+
+        let (s, body) = call(
+            &app,
+            json_req(
+                "PATCH",
+                "/api/reader/book/op",
+                r#"{"title":"  海贼王 第02卷  "}"#,
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let book: Book = serde_json::from_str(&body).expect("book json");
+        assert_eq!(
+            book.id.as_str(),
+            "op",
+            "id 必须不变：进度与缓存都挂在它上面"
+        );
+        assert_eq!(book.title, "海贼王 第02卷", "首尾空白要去掉");
+
+        // 空标题：拒绝，且不能把库里的书名改成空
+        let (s, body) = call(
+            &app,
+            json_req("PATCH", "/api/reader/book/op", r#"{"title":"   "}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+
+        let (s, _) = call(
+            &app,
+            json_req("PATCH", "/api/reader/book/nope", r#"{"title":"x"}"#),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+
+        // 重启后读到的仍是新名字（落盘生效）
+        let app2 = app_with_store(&home);
+        let (s, body) = call(
+            &app2,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("海贼王 第02卷"), "{body}");
     }
 
     fn tmp_home(tag: &str) -> std::path::PathBuf {

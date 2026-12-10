@@ -105,6 +105,24 @@ impl Shelf {
         Ok(self.books.remove(at))
     }
 
+    /// 改书名。
+    ///
+    /// id 不动：id 已经写进了缓存账本与进度，改名另起一个 id 会把阅读进度丢掉。
+    /// 系列分组是按书名推导的，所以改名同时会把这本书挪到别的系列——这是预期行为。
+    pub fn rename(&mut self, id: &Id, title: &str) -> Result<Book, ReaderError> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(ReaderError::Config("书名不能为空".into()));
+        }
+        let book = self
+            .books
+            .iter_mut()
+            .find(|b| &b.id == id)
+            .ok_or_else(|| ReaderError::UnknownBook(id.to_string()))?;
+        book.title = title.to_string();
+        Ok(book.clone())
+    }
+
     pub fn get(&self, id: &Id) -> Result<&Book, ReaderError> {
         self.books
             .iter()
@@ -210,6 +228,7 @@ pub struct SwapNet {
 impl SwapNet {
     /// 从配置解析。非法地址不致命（记进 `warned`）：配置错一行不该让阅读器起不来。
     pub fn from_policy(policy: &SwapPolicy) -> Self {
+        #[cfg_attr(not(feature = "p2p"), allow(unused_mut))]
         let mut stun = Vec::new();
         let mut warned = Vec::new();
         for raw in &policy.stun_servers {
@@ -737,6 +756,8 @@ mod swap_policy_tests {
         assert_eq!(cfg.swap.max_frame_bytes, 32 * 1024);
     }
 
+    /// 校验 STUN 地址格式要 `p2p` feature（解析器在 stun 模块里）。
+    #[cfg(feature = "p2p")]
     #[test]
     fn bad_stun_server_is_rejected() {
         let raw = "[cache]\nmax_bytes = 1024\nahead_pages = 1\npage_bytes = 1\n\
