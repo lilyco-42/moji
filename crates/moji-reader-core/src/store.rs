@@ -313,6 +313,18 @@ impl Store {
     }
 
     /// 删一本书（进度与缓存账本按外键级联删除）。
+    /// 只改书名（id/pages/kind 都不动）。
+    pub fn rename_book(&self, book: &Id, title: &str) -> Result<bool, ReaderError> {
+        let n = self
+            .conn
+            .execute(
+                "UPDATE books SET title = ?2 WHERE id = ?1",
+                params![book.as_str(), title],
+            )
+            .map_err(storage)?;
+        Ok(n > 0)
+    }
+
     pub fn remove_book(&self, book: &Id) -> Result<bool, ReaderError> {
         let n = self
             .conn

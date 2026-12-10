@@ -140,6 +140,20 @@ export async function importBatch(paths: string[]): Promise<ImportOutcome[]> {
   return body.results;
 }
 
+/**
+ * 改书名（id 不动）。
+ *
+ * 系列分组按书名推导，所以改名会把这本书挪到别的系列——这正是「卷号写错了想修」时需要的。
+ */
+export async function renameBook(book: string, title: string): Promise<Book> {
+  return jsonOrThrow<Book>(
+    await readerFetch(`/api/reader/book/${encodeURIComponent(book)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ title }),
+    }),
+  );
+}
+
 /** 从书架删一本书（后端会连进度与缓存一起清，源文件不动）。 */
 export async function removeBook(book: string): Promise<void> {
   const res = await readerFetch(`/api/reader/book/${encodeURIComponent(book)}`, {

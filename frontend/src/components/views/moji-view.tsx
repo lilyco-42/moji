@@ -11,6 +11,7 @@ import {
   FlipHorizontal2,
   FolderSearch,
   Layers,
+  Pencil,
   HardDriveDownload,
   Plus,
   RefreshCw,
@@ -42,6 +43,7 @@ import {
   fetchShelf,
   importBatch,
   importCbz,
+  renameBook,
   pageUrl,
   removeBook,
   saveProgress,
@@ -165,6 +167,24 @@ export function MojiView() {
   const visible = React.useMemo(
     () => arrangeBooks(shelf?.books ?? [], { query, sort, progress: shelf?.progress }),
     [shelf, query, sort],
+  );
+
+  /** 改名：卷号写错时不用删了重导（重导会丢进度） */
+  const renameWithPrompt = React.useCallback(
+    async (book: Book) => {
+      const next = window.prompt(t("moji.renamePrompt", { title: book.title }), book.title);
+      if (next == null) return;
+      const title = next.trim();
+      if (!title || title === book.title) return;
+      try {
+        await renameBook(book.id, title);
+        toast.success(t("moji.renamed", { title }));
+        void reload();
+      } catch (err) {
+        toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+      }
+    },
+    [reload, t],
   );
 
   /** 删书：确认 → 删 → 刷额度（分组与平铺共用一份逻辑） */
@@ -343,6 +363,7 @@ export function MojiView() {
                       cache={perBook[book.id] ?? null}
                       onOpen={() => setOpenId(book.id)}
                       onRemove={() => void removeBookWithConfirm(book)}
+                      onRename={() => void renameWithPrompt(book)}
                       t={t}
                     />
                   );
@@ -362,6 +383,7 @@ export function MojiView() {
             cache={perBook[book.id] ?? null}
             onOpen={() => setOpenId(book.id)}
             onRemove={() => void removeBookWithConfirm(book)}
+            onRename={() => void renameWithPrompt(book)}
             t={t}
           />
         ))}
@@ -378,6 +400,7 @@ function BookCard({
   cache,
   onOpen,
   onRemove,
+  onRename,
   t,
 }: {
   book: Book;
@@ -385,6 +408,7 @@ function BookCard({
   cache: CacheBody | null;
   onOpen: () => void;
   onRemove: () => void;
+  onRename: () => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }) {
   const percent = book.pages > 0 ? Math.min(100, Math.round((page / book.pages) * 100)) : 0;
@@ -436,6 +460,16 @@ function BookCard({
               : t("moji.cacheUnknown")}
           </span>
           <div className="flex items-center justify-end gap-1">
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8 text-muted-foreground hover:text-foreground"
+                onClick={onRename}
+                aria-label={t("moji.rename")}
+                title={t("moji.rename")}
+              >
+                <Pencil className="size-3.5" />
+              </Button>
               <Button
                 size="icon"
                 variant="ghost"
