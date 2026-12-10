@@ -366,6 +366,10 @@ export const ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ["moji.deleteBook", "删除", "Remove"],
   ["moji.deleteConfirm", "从书架删除《{title}》？进度与缓存会一起清掉，源文件不动。", "Remove “{title}” from the shelf? Progress and cache go with it; the source file stays."],
   ["moji.deleted", "已删除《{title}》", "Removed “{title}”"],
+  ["moji.double", "双页", "Two pages"],
+  ["moji.rtl", "右翻", "Right to left"],
+  ["moji.fitHeight", "高适应", "Fit height"],
+  ["moji.fitWidth", "宽适应", "Fit width"],
 ];
 
 export const zh: Record<string, string> = Object.fromEntries(ROWS.map(([k, z]) => [k, z]));

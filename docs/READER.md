@@ -64,12 +64,16 @@ Idle ──Answer(Peer)─► Answering ──IceDone─► Connecting
 | 书架 / 进度 / 缓存账本 / 交换状态机 | ✅ 11 测试通过 |
 | 三端 scheme 注册（WiX / xdg / intent-filter） | ✅ 已写入，XML/脚本校验通过 |
 | Electron 桌面壳（Windows/Linux）+ 深链 | ✅ 本机 xvfb 冒烟通过，深链已送达页面 |
-| axum 本机 `/api/reader/*` 路由 | ✅ 6 路由，8 测试通过 |
+| axum 本机 `/api/reader/*` 路由 | ✅ 17 条路径，70 测试通过（`p2p,sqlite,http,openapi` 全开） |
 | 路由并进桌面宿主（真端口 + 令牌门） | ✅ 双进程 E2E：写书/记进度 → 重启进程仍读到 |
 | SQLite 落盘（书架/进度/缓存账本） | ✅ 8 测试通过，跨进程验证不丢 |
-| 阅读器前端（翻页、离线角标、交换房间页） | ⬜ |
-| str0m 数据通道 + WS 信令 | ⬜ |
-| Android JNI 薄壳 | ⬜ |
+| CBZ 导入 / 取页 / 离线缓存 / OPDS | ✅ 真页字节与账本按真实大小记 |
+| 图书管理（扫目录 / 批量导入 / 删除 / 搜索 / 排序 / 封面） | ✅ 后端 3 条接口 + 前端 ScanPanel，8 条前端单测 |
+| 阅读器前端（翻页 / 双页 / 右翻 / 适应方式 / 点击分区） | ✅ `reader-nav.ts` 22 条前端测试 |
+| str0m 数据通道（P2P 换页） | ✅ 真 ICE/DTLS 握手，页字节走 DataChannel |
+| STUN 打洞 | ✅ 反射地址作为 srflx 候选；TURN 未接进 `Peer` |
+| Android JNI 薄壳 + WebView | ✅ 模拟器上跑通导入与翻页（APK 可装） |
+| CBR（RAR） | ⬜ 需要 `unrar` 绑定；扫描时**不列出**，避免点进去才发现不支持 |
 
 ## 未做但已经想清楚的两点
 
@@ -212,6 +216,21 @@ POST 无令牌: 401       ← 安全门生效
 
 文案全部走 `frontend/src/lib/i18n-dict.ts`（新增 33 行 `moji.*` / `nav.moji`），
 漂移守卫测试会检查源码里每个静态 `t("…")` 都命中字典。
+
+## 阅读器显示选项（双页 / 右翻 / 适应方式 / 点击分区）
+
+四件事全在 `frontend/src/lib/reader-nav.ts` 里，配 14 条单测——因为它们是典型的
+「差一」和「镜像」逻辑，写在组件里没人能验证：
+
+| 函数 | 钉住的行为 |
+| --- | --- |
+| `spreadOf(page,total,double,dir)` | 双页按「一对」对齐，从偶数页进入也回到同一对；`rtl` 把较小页放视觉右侧；末页无配对就留空 |
+| `nextPage` / `prevPage` | 单页步长 1、双页步长 2；从偶数页往回退落在**前一对的第一页**；两头不越界 |
+| `hitZone(x,width,dir)` | 点左 1/3 是上一页（`rtl` 反过来）；中间区不翻，避免误触 |
+| `keyToTurn(key,dir)` | `rtl` 时 → 是「上一页」，与纸漫一致 |
+
+偏好按书存进 `localStorage`（`moji.view.<book>`）：日漫右翻、国漫左翻经常混着看，
+一个全局开关会一直拧来拧去。读不到存储（隐私模式）就退回默认值，不影响打开。
 
 ## 图书管理：扫描 / 批量导入 / 删除
 

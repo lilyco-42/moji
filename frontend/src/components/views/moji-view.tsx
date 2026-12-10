@@ -6,6 +6,9 @@ import {
   BookOpen,
   Bookmark,
   CloudDownload,
+  Columns2,
+  Expand,
+  FlipHorizontal2,
   FolderSearch,
   HardDriveDownload,
   Plus,
@@ -48,8 +51,48 @@ import {
   type ScanEntry,
   type ShelfBody,
 } from "@/lib/moji";
+import {
+  hitZone,
+  keyToTurn,
+  nextPage,
+  prevPage,
+  spreadOf,
+  type Dir,
+} from "@/lib/reader-nav";
 import { arrangeBooks, type SortMode } from "@/lib/shelf-sort";
 import { cn } from "@/lib/utils";
+
+/** 每本书的显示偏好（双页/方向/适应方式），放 localStorage：换会话不用重设。 */
+interface ViewPrefs {
+  double: boolean;
+  dir: Dir;
+  fitWidth: boolean;
+}
+
+function readView(book: string): ViewPrefs {
+  const fallback: ViewPrefs = { double: false, dir: "ltr", fitWidth: false };
+  try {
+    const raw = window.localStorage.getItem(`moji.view.${book}`);
+    if (!raw) return fallback;
+    const v = JSON.parse(raw) as Partial<ViewPrefs>;
+    return {
+      double: Boolean(v.double),
+      dir: v.dir === "rtl" ? "rtl" : "ltr",
+      fitWidth: Boolean(v.fitWidth),
+    };
+  } catch {
+    // 隐私模式/禁存储：读不到就当默认，别让阅读器打不开
+    return fallback;
+  }
+}
+
+function writeView(book: string, prefs: ViewPrefs): void {
+  try {
+    window.localStorage.setItem(`moji.view.${book}`, JSON.stringify(prefs));
+  } catch {
+    // 同上：存不下不影响当前会话
+  }
+}
 
 /** 预取的页数：6 页是「一屏翻两下」的量，再多对首屏延迟没帮助 */
 const PREFETCH_PAGES = 6;
@@ -459,6 +502,13 @@ function Reader({
   const [jump, setJump] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [prefetched, setPrefetched] = React.useState<number[]>([]);
+  // 显示偏好按书存：日漫右翻、国漫左翻经常混着看，全局一个开关会一直拧来拧去
+  const [double, setDouble] = React.useState(() => readView(book.id).double);
+  const [dir, setDir] = React.useState<Dir>(() => readView(book.id).dir);
+  const [fitWidth, setFitWidth] = React.useState(() => readView(book.id).fitWidth);
+  React.useEffect(() => {
+    writeView(book.id, { double, dir, fitWidth });
+  }, [book.id, double, dir, fitWidth]);
   // 一页取不到（没源文件/解压失败）就回落成页码占位；换页再试一次。
   const [broken, setBroken] = React.useState(false);
 
@@ -481,12 +531,13 @@ function Reader({
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement) return;
-      if (e.key === "ArrowLeft") goto(page - 1);
-      if (e.key === "ArrowRight") goto(page + 1);
+      const turn = keyToTurn(e.key, dir);
+      if (turn === "next") goto(nextPage(page, book.pages, double));
+      if (turn === "prev") goto(prevPage(page, book.pages, double));
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goto, page]);
+  }, [book.pages, dir, double, goto, page]);
 
   const doPrefetch = async () => {
     setBusy(true);
@@ -505,6 +556,7 @@ function Reader({
   };
 
   const offline = cache?.offline ?? false;
+  const spread = spreadOf(page, book.pages, double, dir);
 
   return (
     <div className="space-y-3">
@@ -541,6 +593,33 @@ function Reader({
             inputMode="numeric"
             className="h-8 w-20"
           />
+          <Button
+            size="sm"
+            variant={double ? "secondary" : "outline"}
+            onClick={() => setDouble((v) => !v)}
+            title={t("moji.double")}
+            aria-pressed={double}
+          >
+            <Columns2 className="size-4" />
+          </Button>
+          <Button
+            size="sm"
+            variant={dir === "rtl" ? "secondary" : "outline"}
+            onClick={() => setDir((d) => (d === "rtl" ? "ltr" : "rtl"))}
+            title={t("moji.rtl")}
+            aria-pressed={dir === "rtl"}
+          >
+            <FlipHorizontal2 className="size-4" />
+          </Button>
+          <Button
+            size="sm"
+            variant={fitWidth ? "secondary" : "outline"}
+            onClick={() => setFitWidth((v) => !v)}
+            title={fitWidth ? t("moji.fitWidth") : t("moji.fitHeight")}
+            aria-pressed={fitWidth}
+          >
+            <Expand className="size-4" />
+          </Button>
           <Button size="sm" variant="outline" onClick={() => void doPrefetch()} disabled={busy}>
             <CloudDownload className={cn("size-4", busy && "animate-pulse")} />
             {t("moji.prefetch", { n: PREFETCH_PAGES })}
@@ -560,20 +639,38 @@ function Reader({
               </span>
             </div>
           ) : (
-            <img
-              key={page}
-              src={pageUrl(book.id, page)}
-              alt={t("moji.page", { n: page, total: book.pages })}
-              className="max-h-[70vh] w-auto max-w-full object-contain"
-              onError={() => setBroken(true)}
-            />
+            <div
+              className="flex w-full items-center justify-center gap-1"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const zone = hitZone(e.clientX - rect.left, rect.width, dir);
+                if (zone === "next") goto(nextPage(page, book.pages, double));
+                if (zone === "prev") goto(prevPage(page, book.pages, double));
+              }}
+            >
+              {[spread.left, spread.right]
+                .filter((n): n is number => n != null)
+                .map((n) => (
+                  <img
+                    key={n}
+                    src={pageUrl(book.id, n)}
+                    alt={t("moji.page", { n, total: book.pages })}
+                    className={cn(
+                      "object-contain",
+                      fitWidth ? "h-auto w-full max-w-full" : "max-h-[70vh] w-auto max-w-full",
+                    )}
+                    onError={() => setBroken(true)}
+                  />
+                ))}
+            </div>
           )}
           <span className="absolute bottom-1 right-2 rounded bg-background/85 px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
             {page} / {book.pages}
           </span>
         </div>
         <CardContent className="flex items-center justify-between gap-2 py-2">
-          <Button variant="outline" size="sm" onClick={() => goto(page - 1)} disabled={page <= 1}>
+          <Button variant="outline" size="sm" onClick={() => goto(prevPage(page, book.pages, double))}
+            disabled={page <= 1}>
             <ArrowLeft className="size-4" />
             {t("moji.prev")}
           </Button>
@@ -581,7 +678,7 @@ function Reader({
           <Button
             variant="outline"
             size="sm"
-            onClick={() => goto(page + 1)}
+            onClick={() => goto(nextPage(page, book.pages, double))}
             disabled={page >= book.pages}
           >
             {t("moji.next")}
