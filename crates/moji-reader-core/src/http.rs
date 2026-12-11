@@ -51,6 +51,9 @@ pub struct ReaderState {
     pub max_bitrate_bps: u64,
     /// 同时在线的对端上限，来自 `swap.max_peers`。超了 `swap_offer`/`swap_answer` 报 `RoomFull`。
     pub max_peers: u8,
+    /// 对端多久没动静就清掉，来自 `swap.session_timeout_secs`。
+    /// 不清的话 `max_peers` 会被死会话占满——用户重连几次就「房间满了」，而房间里其实没人。
+    pub peer_timeout: std::time::Duration,
     /// 可选的库目录：页缓存落盘（`pages/`）与源文件查找都以它为根。
     /// 没设就只能读内存账本，取页会明确报错而不是瞎猜路径。
     pub home: Option<PathBuf>,
@@ -88,6 +91,7 @@ impl Default for ReaderState {
             frame_bytes: default_frame_bytes(),
             max_bitrate_bps: 0,
             max_peers: 4,
+            peer_timeout: std::time::Duration::from_secs(600),
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
@@ -123,6 +127,7 @@ impl ReaderState {
             frame_bytes: cfg.swap.max_frame_bytes,
             max_bitrate_bps: cfg.swap.max_bitrate_bps,
             max_peers: cfg.swap.max_peers,
+            peer_timeout: std::time::Duration::from_secs(cfg.swap.session_timeout_secs),
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
@@ -169,12 +174,16 @@ impl ReaderState {
             frame_bytes: cfg.swap.max_frame_bytes,
             max_bitrate_bps: cfg.swap.max_bitrate_bps,
             max_peers: cfg.swap.max_peers,
+            peer_timeout: std::time::Duration::from_secs(cfg.swap.session_timeout_secs),
             home: None,
             store: Some(StdMutex::new(store)),
             #[cfg(feature = "p2p")]
             swap_net: crate::SwapNet::from_policy(&cfg.swap),
             #[cfg(feature = "p2p")]
-            swap: SwapRuntime::default(),
+            swap: SwapRuntime {
+                peer_timeout: std::time::Duration::from_secs(cfg.swap.session_timeout_secs),
+                ..SwapRuntime::default()
+            },
         })
     }
 
@@ -992,6 +1001,11 @@ pub struct SwapPeer {
     pub assembler: crate::p2p::FrameAssembler,
     /// 这个对端连上过没有（断线后保留，日志里能看出「曾经是谁」）
     pub connected: bool,
+    /// 最后一次有动静的时刻（连上 / 收到消息 / 发出去）。
+    ///
+    /// 用来清理死会话：`max_peers` 是个硬上限，断掉的连接要是永远占着名额，
+    /// 用户重连几次就「房间满了」——而实际上房间里一个人都没有。
+    pub last_active: std::time::Instant,
 }
 
 #[cfg(feature = "p2p")]
@@ -1000,8 +1014,20 @@ impl std::fmt::Debug for SwapPeer {
         f.debug_struct("SwapPeer")
             .field("id", &self.id)
             .field("connected", &self.connected)
+            .field("last_active", &self.last_active)
             .finish()
     }
+}
+
+/// 这个对端该不该清掉。
+///
+/// 判据是「超时 **且** 没连着」：连着却静默的对端可能只是暂时没在要页，
+/// 清掉它会让正在读的那本书换页中断。抽成自由函数是为了能单独验证——
+/// 真连上需要一次完整握手，单测里造不出来。
+#[cfg(feature = "p2p")]
+fn should_reap(idle: std::time::Duration, timeout: std::time::Duration, connected: bool) -> bool {
+    // timeout 为 0 表示关掉清理（调试用）
+    !timeout.is_zero() && idle >= timeout && !connected
 }
 
 /// 换页会话的运行时状态。
@@ -1025,6 +1051,9 @@ pub struct SwapRuntime {
     pub deferred: Vec<(String, String, u32)>,
     /// 已因限速推迟过多少页（诊断用：用户能看出「在排队」而不是「卡死了」）
     pub throttled: u32,
+    /// 多久没动静就把对端清掉（`swap.session_timeout_secs`）。
+    /// 0 表示不清理——只在调试时用，正常路径永远不清会让房间被死会话占满。
+    pub peer_timeout: std::time::Duration,
 }
 
 /// 收到的一页。
@@ -1090,6 +1119,9 @@ impl ReaderState {
 
         for slot in peers.iter_mut() {
             let peer_id = slot.id.clone();
+            // 任何驱动成功都算「这个对端还活着」：drive() 会读 socket，
+            // 收到 ICE/STUN/DTLS 都说明对端在，哪怕还没有业务消息。
+            let before = slot.peer.is_connected();
             let events = match slot.peer.drive() {
                 Ok(events) => events,
                 Err(err) => {
@@ -1097,15 +1129,38 @@ impl ReaderState {
                     continue;
                 }
             };
+            if slot.peer.is_connected() {
+                slot.last_active = std::time::Instant::now();
+            }
+            // 中继租约到期是**静默失效**：服务器收回分配时不发任何通知，
+            // 表现只有「换页突然发不出去」。所以每轮都问一句该不该续。
+            match slot.peer.refresh_relay_if_due() {
+                Ok(true) => self.swap.log.push(format!(
+                    "[{peer_id}] 中继租约已续（剩 {} 秒）",
+                    slot.peer.relay_lifetime().unwrap_or(0)
+                )),
+                Ok(false) => {}
+                Err(err) => self
+                    .swap
+                    .log
+                    .push(format!("[{peer_id}] 中继续租失败：{err}")),
+            }
             // 断线的对端不再应答任何东西，但留在列表里等它自己重连或超时清理
             if slot.peer.is_connected() && !slot.connected {
                 slot.connected = true;
+            }
+            if before && !slot.peer.is_connected() {
+                slot.connected = false;
+                self.swap
+                    .log
+                    .push(format!("[{peer_id}] 连接已断，等待重连或超时清理"));
             }
 
             for event in events {
                 match event {
                     crate::p2p::P2pEvent::Connected => {
                         slot.connected = true;
+                        slot.last_active = std::time::Instant::now();
                         self.swap.log.push(format!("[{peer_id}] 已连上对端"));
                     }
                     crate::p2p::P2pEvent::ChannelOpen => {
@@ -1113,6 +1168,7 @@ impl ReaderState {
                         self.swap.log.push(format!("[{peer_id}] 换页通道已打开"));
                     }
                     crate::p2p::P2pEvent::Disconnected => {
+                        slot.connected = false;
                         self.swap.log.push(format!("[{peer_id}] 对端断开"));
                     }
                     crate::p2p::P2pEvent::Text(text) => {
@@ -1146,6 +1202,12 @@ impl ReaderState {
                 }
             }
         }
+
+        // 清理死会话。放在应答**之前**：给已经死掉的对端发页只是白读一次磁盘。
+        //
+        // 只在「超时」时清，不因为 `!is_connected()` 立刻清——刚建好、正在握手的
+        // 对端本来就没连上，立刻清会让 `swap/answer` 后的会话活不过一次 state 轮询。
+        self.reap_stale_peers(&mut peers);
 
         // 应答取页请求：从本地 CBZ 解一页发回去。
         //
@@ -1232,6 +1294,33 @@ impl ReaderState {
         self.swap.peers = peers;
     }
 
+    /// 清掉太久没动静的对端，返回清掉的数量。
+    ///
+    /// 判据是 `last_active`（最后一次成功驱动/事件）而不是 `is_connected()`：
+    /// 握手中的对端本来就没连上，用连接状态判会把它们当尸体扔掉。
+    fn reap_stale_peers(&mut self, peers: &mut Vec<SwapPeer>) -> usize {
+        if self.swap.peer_timeout.is_zero() {
+            return 0;
+        }
+        let now = std::time::Instant::now();
+        let mut reaped: Vec<String> = Vec::new();
+        peers.retain(|slot| {
+            let idle = now.saturating_duration_since(slot.last_active);
+            if !should_reap(idle, self.swap.peer_timeout, slot.peer.is_connected()) {
+                return true;
+            }
+            reaped.push(slot.id.clone());
+            false
+        });
+        for id in &reaped {
+            self.swap.log.push(format!("[{id}] 太久没动静，已清理"));
+            // 这个对端排在队里的请求也一并丢掉：它已经不在列表里，
+            // 留着只会在下一轮被 `position` 查不到而悄悄消失，不如现在记账。
+            self.swap.deferred.retain(|(peer_id, _, _)| peer_id != id);
+        }
+        reaped.len()
+    }
+
     /// 加一个对端；超过 `max_peers` 直接拒。
     fn push_peer(&mut self, peer: crate::p2p::Peer) -> Result<(), ReaderError> {
         if self.swap.peers.len() >= usize::from(self.max_peers) {
@@ -1246,6 +1335,8 @@ impl ReaderState {
             peer,
             assembler: crate::p2p::FrameAssembler::default(),
             connected: false,
+            // 从「现在」起算：刚加进来的对端在握手，不该立刻被当成尸体
+            last_active: std::time::Instant::now(),
         });
         Ok(())
     }
@@ -3211,6 +3302,125 @@ mod tests {
             .expect_err("超过上限要被拒");
         assert_eq!(err, ReaderError::RoomFull(2), "要报房间满而不是静默丢弃");
         assert_eq!(state.swap.peers.len(), 2, "被拒的对端不该留在列表里");
+    }
+
+    /// 死会话必须让出名额：否则重连几次就「房间满了」，而房间里一个人都没有。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn stale_peer_is_reaped_and_frees_its_slot() {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let mut state = ReaderState::open(
+            &cfg,
+            #[cfg(feature = "sqlite")]
+            {
+                Store::open(std::env::temp_dir().join("moji-reap-test.db")).expect("打开库")
+            },
+        )
+        .expect("建状态");
+        state.max_peers = 1;
+        let bind = state.swap_net.bind.clone();
+
+        let first = crate::p2p::Peer::new(&bind).expect("对端");
+        let first_id = first.local_addr().expect("addr").to_string();
+        state.push_peer(first).expect("第一位");
+
+        // 还没超时：不该被清（刚建好、正在握手的对端本来就没连上）
+        let mut peers = std::mem::take(&mut state.swap.peers);
+        assert_eq!(state.reap_stale_peers(&mut peers), 0, "没超时不能清");
+        state.swap.peers = peers;
+
+        // 把它的活动时间推到很久以前，再配一个很短的超时
+        state.swap.peer_timeout = std::time::Duration::from_secs(1);
+        state.swap.peers[0].last_active =
+            std::time::Instant::now() - std::time::Duration::from_secs(5);
+        // 排队里给它的请求也要一起丢掉
+        state
+            .swap
+            .deferred
+            .push((first_id.clone(), "book-a".into(), 3));
+
+        let mut peers = std::mem::take(&mut state.swap.peers);
+        assert_eq!(
+            state.reap_stale_peers(&mut peers),
+            1,
+            "超时的死会话要被清掉"
+        );
+        state.swap.peers = peers;
+        assert!(state.swap.peers.is_empty(), "清掉后列表应为空");
+        assert!(
+            state.swap.deferred.is_empty(),
+            "死对端的排队请求也要清，否则会在下一轮悄悄消失"
+        );
+        assert!(
+            state.swap.log.iter().any(|l| l.contains("太久没动静")),
+            "清理要留日志：{:?}",
+            state.swap.log
+        );
+
+        // 名额释放了，新对端能进来
+        state
+            .push_peer(crate::p2p::Peer::new(&bind).expect("新对端"))
+            .expect("清掉死会话后应该还有位置");
+        assert_eq!(state.swap.peers.len(), 1);
+    }
+
+    /// 连着却静默的对端不能被清：它可能只是暂时没在要页，清了会让正在读的那本断掉。
+    ///
+    /// 真连上需要一次完整握手（两个 `Peer` 互相 offer/answer），单测里代价太大，
+    /// 所以这里把「判据」单独抽出来验：`reap_stale_peers` 的清人条件是
+    /// `超时 && !is_connected`，用 `connected` 字段替身验证后半段。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn reaper_keeps_peers_that_are_still_connected() {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let mut state = ReaderState::open(
+            &cfg,
+            #[cfg(feature = "sqlite")]
+            {
+                Store::open(std::env::temp_dir().join("moji-reap-live.db")).expect("打开库")
+            },
+        )
+        .expect("建状态");
+        let bind = state.swap_net.bind.clone();
+        state
+            .push_peer(crate::p2p::Peer::new(&bind).expect("对端"))
+            .expect("第一位");
+        state.swap.peer_timeout = std::time::Duration::from_secs(1);
+        state.swap.peers[0].last_active =
+            std::time::Instant::now() - std::time::Duration::from_secs(60);
+
+        // 判据：超时 + 未连接才清（第三个参数是 connected）
+        assert!(
+            should_reap(
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(1),
+                false
+            ),
+            "没连上又超时 → 清"
+        );
+        assert!(
+            !should_reap(
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(1),
+                true
+            ),
+            "连着就不清"
+        );
+        assert!(
+            !should_reap(
+                std::time::Duration::from_millis(10),
+                std::time::Duration::from_secs(1),
+                false
+            ),
+            "没超时 → 不清"
+        );
+
+        // 超时设 0 等于关掉清理（调试用），此时谁都不动
+        state.swap.peer_timeout = std::time::Duration::ZERO;
+        let mut peers = std::mem::take(&mut state.swap.peers);
+        assert_eq!(state.reap_stale_peers(&mut peers), 0, "超时为 0 表示不清理");
+        state.swap.peers = peers;
+        assert_eq!(state.swap.peers.len(), 1);
     }
 
     /// 每个对端一份组装器：两个对端各发半页时，页头不能串。

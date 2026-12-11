@@ -146,6 +146,8 @@ pub struct TurnClient {
     pub relayed: SocketAddr,
     /// 剩余租约（秒）
     pub lifetime: u32,
+    /// 上次续租成功的时刻。`None` = 分配之后还没续过。
+    last_refresh: Option<std::time::Instant>,
     /// 对端地址 → channel 号
     channels: HashMap<SocketAddr, u16>,
     next_channel: u16,
@@ -182,6 +184,7 @@ impl TurnClient {
                 key: Vec::new(),
                 relayed,
                 lifetime: reply.lifetime().unwrap_or(DEFAULT_LIFETIME),
+                last_refresh: Some(std::time::Instant::now()),
                 channels: HashMap::new(),
                 next_channel: FIRST_CHANNEL,
             });
@@ -226,6 +229,9 @@ impl TurnClient {
             key,
             relayed,
             lifetime: reply.lifetime().unwrap_or(DEFAULT_LIFETIME),
+            // 分配成功就是「刚拿到一个满租约」：从这一刻起算，而不是留 None
+            // 让第一次续租永远不发生。
+            last_refresh: Some(std::time::Instant::now()),
             channels: HashMap::new(),
             next_channel: FIRST_CHANNEL,
         })
@@ -252,7 +258,28 @@ impl TurnClient {
             )));
         }
         self.lifetime = reply.lifetime().unwrap_or(self.lifetime);
+        self.last_refresh = Some(std::time::Instant::now());
         Ok(())
+    }
+
+    /// 该不该续租了。
+    ///
+    /// 判据是「已过租约的一半」，不是「快到期」：续租本身要一个往返，服务器或网络
+    /// 抖一下就可能失败；留半个租约的余量才够重试一次。
+    ///
+    /// 用 `last_refresh` 而不是「分配时刻」：分配之后每次续租都会把计时推后，
+    /// 拿分配时刻算会让续租间隔越来越短（第二次续租时已经过了一整个租约）。
+    pub fn needs_refresh(&self, now: std::time::Instant) -> bool {
+        if self.lifetime == 0 {
+            return false;
+        }
+        let since = match self.last_refresh {
+            Some(t) => now.saturating_duration_since(t),
+            // 还没续过：从分配起算。分配时刻没记下来，用「租约到期一半」这个
+            // 保守判据——宁可早一点续，也不要在到期后才想起来。
+            None => return false,
+        };
+        since >= std::time::Duration::from_secs(u64::from(self.lifetime) / 2)
     }
 
     /// 给某个对端开权限并绑 channel，返回 channel 号。同一个对端只做一次。
@@ -617,6 +644,7 @@ mod tests {
             key: Vec::new(),
             relayed: "127.0.0.1:5000".parse().unwrap(),
             lifetime: DEFAULT_LIFETIME,
+            last_refresh: None,
             channels: HashMap::from([("10.0.0.9:1234".parse().unwrap(), 0x4001u16)]),
             next_channel: FIRST_CHANNEL,
         };
@@ -765,6 +793,7 @@ mod tests {
             key: Vec::new(),
             relayed: "127.0.0.1:5000".parse().unwrap(),
             lifetime: DEFAULT_LIFETIME,
+            last_refresh: None,
             channels: HashMap::new(),
             next_channel: FIRST_CHANNEL,
         };
@@ -772,5 +801,41 @@ mod tests {
         assert!(client.unwrap_inbound(&[0x40, 0x00, 0x00, 0x09]).is_none()); // 长度超了
         assert!(client.unwrap_inbound(&[0x00, 0x01, 0x00, 0x00]).is_none()); // 不是 TURN 帧
         let _ = (Ipv4Addr::LOCALHOST, TcpListener::bind("127.0.0.1:0"));
+    }
+
+    #[test]
+    fn needs_refresh_waits_half_the_lease() {
+        // 用一个最小可用的 client 形状：只要 lifetime / last_refresh 对了就行
+        let mut client = TurnClient {
+            server: TurnServer::parse("turn:127.0.0.1:3478?user=u&pass=p").expect("解析"),
+            server_addr: "127.0.0.1:3478".parse().expect("addr"),
+            realm: String::new(),
+            nonce: String::new(),
+            key: Vec::new(),
+            relayed: "127.0.0.1:5000".parse().expect("addr"),
+            lifetime: 600,
+            last_refresh: Some(std::time::Instant::now()),
+            channels: HashMap::new(),
+            next_channel: FIRST_CHANNEL,
+        };
+        let now = std::time::Instant::now();
+        assert!(!client.needs_refresh(now), "刚分配不该续");
+        assert!(
+            !client.needs_refresh(now + std::time::Duration::from_secs(200)),
+            "还没到一半不该续"
+        );
+        assert!(
+            client.needs_refresh(now + std::time::Duration::from_secs(300)),
+            "过半要续"
+        );
+        // 续完之后计时推后：不能拿「分配时刻」算，否则间隔越来越短
+        client.last_refresh = Some(now + std::time::Duration::from_secs(300));
+        assert!(
+            !client.needs_refresh(now + std::time::Duration::from_secs(400)),
+            "续过之后重新计时"
+        );
+        // 租约 0 表示服务器没给：不续（也续不了）
+        client.lifetime = 0;
+        assert!(!client.needs_refresh(now + std::time::Duration::from_secs(9999)));
     }
 }

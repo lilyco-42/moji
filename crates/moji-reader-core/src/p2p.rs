@@ -296,6 +296,30 @@ impl Peer {
         Ok(relayed)
     }
 
+    /// 到点就续租中继，返回是否真的续了。
+    ///
+    /// TURN 的租约默认 600 秒，到期后服务器把分配连同 channel 一起收走——**没有任何
+    /// 通知**，表现就是「换页突然发不出去了」。所以续租不能靠「用的时候再说」，
+    /// 得有人定期问一句。这里由 `pump_swap` 每轮调用，判据在 `TurnClient::needs_refresh`。
+    ///
+    /// 失败不致命：租约还没到期，下一轮会再试；真的到期了也只是中继不可用，
+    /// 直连候选还在。
+    pub fn refresh_relay_if_due(&mut self) -> Result<bool, ReaderError> {
+        let Some(client) = self.relay.as_mut() else {
+            return Ok(false);
+        };
+        if !client.needs_refresh(std::time::Instant::now()) {
+            return Ok(false);
+        }
+        client.refresh(&self.socket, RELAY_OP_TIMEOUT)?;
+        Ok(true)
+    }
+
+    /// 中继租约还剩多少秒（没分配就是 `None`）。
+    pub fn relay_lifetime(&self) -> Option<u32> {
+        self.relay.as_ref().map(|c| c.lifetime)
+    }
+
     /// 已分配的中继地址（没分配就是 `None`）。
     pub fn relayed_addr(&self) -> Option<SocketAddr> {
         self.relay.as_ref().map(|c| c.relayed)
