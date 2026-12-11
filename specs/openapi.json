@@ -642,7 +642,7 @@
         "tags": [
           "shelf"
         ],
-        "summary": "书架：所有书 + 进度",
+        "summary": "书架：所有书 + 进度 + 书签",
         "operationId": "list_shelf",
         "responses": {
           "200": {
@@ -959,12 +959,19 @@
       },
       "BooksBody": {
         "type": "object",
-        "description": "书架响应：书 + 进度（两段一起给，前端一次渲染完）。",
+        "description": "书架响应：书 + 进度 + 书签（三段一起给，前端一次渲染完）。\n\n书签一起给的理由：书架卡片要显示「N 个书签」，让前端为每本书再打一次\n`/bookmarks` 是 N+1 次请求，书架一多就卡在首屏。",
         "required": [
           "books",
           "progress"
         ],
         "properties": {
+          "bookmarks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bookmark"
+            },
+            "description": "全部书签，按书分组交给前端（不带备注正文以外的加工）"
+          },
           "books": {
             "type": "array",
             "items": {

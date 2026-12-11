@@ -128,6 +128,8 @@ export function MojiView() {
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [openId, setOpenId] = React.useState<string | null>(null);
+  /** 打开时直接落到的页（点书签跳转）；null = 接着上次读的进度 */
+  const [openAtPage, setOpenAtPage] = React.useState<number | null>(null);
   const [query, setQuery] = React.useState("");
   const [sort, setSort] = React.useState<SortMode>("recent");
   const [grouped, setGrouped] = React.useState(() => {
@@ -172,6 +174,24 @@ export function MojiView() {
     (id: string) => shelf?.progress.find((p) => p.book === id)?.page ?? 0,
     [shelf],
   );
+
+  /** 每本书的书签页码（升序）：书架卡片显示条数，点一下直接跳过去。 */
+  const bookmarksOf = React.useMemo(() => {
+    const map = new Map<string, number[]>();
+    for (const bm of shelf?.bookmarks ?? []) {
+      const list = map.get(bm.book);
+      if (list) list.push(bm.page);
+      else map.set(bm.book, [bm.page]);
+    }
+    for (const list of map.values()) list.sort((a, b) => a - b);
+    return map;
+  }, [shelf]);
+
+  /** 打开某本书并直接落到某一页（书签跳转用）。 */
+  const openAt = React.useCallback((id: string, page: number) => {
+    setOpenAtPage(page);
+    setOpenId(id);
+  }, []);
 
   const open = shelf?.books.find((b) => b.id === openId) ?? null;
 
@@ -225,10 +245,11 @@ export function MojiView() {
     return (
       <Reader
         book={open}
-        startPage={progressOf(open.id)}
+        startPage={openAtPage ?? progressOf(open.id)}
         cache={perBook[open.id] ?? cache}
         onClose={() => {
           setOpenId(null);
+          setOpenAtPage(null);
           void reload();
         }}
         onProgress={() => void reload()}
@@ -372,8 +393,10 @@ export function MojiView() {
                       key={book.id}
                       book={book}
                       page={b.page}
+                      bookmarks={bookmarksOf.get(book.id) ?? []}
                       cache={perBook[book.id] ?? null}
                       onOpen={() => setOpenId(book.id)}
+                      onJump={(p) => openAt(book.id, p)}
                       onRemove={() => void removeBookWithConfirm(book)}
                       onRename={() => void renameWithPrompt(book)}
                       t={t}
@@ -392,8 +415,10 @@ export function MojiView() {
             key={book.id}
             book={book}
             page={progressOf(book.id)}
+            bookmarks={bookmarksOf.get(book.id) ?? []}
             cache={perBook[book.id] ?? null}
             onOpen={() => setOpenId(book.id)}
+            onJump={(p) => openAt(book.id, p)}
             onRemove={() => void removeBookWithConfirm(book)}
             onRename={() => void renameWithPrompt(book)}
             t={t}
@@ -409,16 +434,21 @@ export function MojiView() {
 function BookCard({
   book,
   page,
+  bookmarks,
   cache,
   onOpen,
+  onJump,
   onRemove,
   onRename,
   t,
 }: {
   book: Book;
   page: number;
+  /** 这本书的书签页码（升序） */
+  bookmarks: number[];
   cache: CacheBody | null;
   onOpen: () => void;
+  onJump: (page: number) => void;
   onRemove: () => void;
   onRename: () => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
@@ -466,11 +496,25 @@ function BookCard({
               style={{ width: `${percent}%` }}
             />
           </div>
-          <span className="block truncate text-[11px] text-muted-foreground">
-            {cache
-              ? t("moji.cachedPages", { n: cache.pages, total: cache.total })
-              : t("moji.cacheUnknown")}
-          </span>
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="truncate text-[11px] text-muted-foreground">
+              {cache
+                ? t("moji.cachedPages", { n: cache.pages, total: cache.total })
+                : t("moji.cacheUnknown")}
+            </span>
+            {bookmarks.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => onJump(bookmarks[bookmarks.length - 1]!)}
+                className="ml-auto flex shrink-0 items-center gap-0.5 rounded border px-1 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                title={t("moji.bookmarkCountJump", { n: bookmarks[bookmarks.length - 1]! })}
+                aria-label={t("moji.bookmarkCountJump", { n: bookmarks[bookmarks.length - 1]! })}
+              >
+                <BookmarkIcon className="size-2.5" />
+                {bookmarks.length}
+              </button>
+            ) : null}
+          </div>
           <div className="flex items-center justify-end gap-1">
               <Button
                 size="icon"

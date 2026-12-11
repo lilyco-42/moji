@@ -250,12 +250,18 @@ pub struct CacheQuery {
     pub book: Option<String>,
 }
 
-/// 书架响应：书 + 进度（两段一起给，前端一次渲染完）。
+/// 书架响应：书 + 进度 + 书签（三段一起给，前端一次渲染完）。
+///
+/// 书签一起给的理由：书架卡片要显示「N 个书签」，让前端为每本书再打一次
+/// `/bookmarks` 是 N+1 次请求，书架一多就卡在首屏。
 #[derive(Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct BooksBody {
     pub books: Vec<Book>,
     pub progress: Vec<crate::Progress>,
+    /// 全部书签，按书分组交给前端（不带备注正文以外的加工）
+    #[serde(default)]
+    pub bookmarks: Vec<crate::Bookmark>,
 }
 
 /// 缓存账本响应（单本明细或全库聚合，字段相同）。
@@ -1403,13 +1409,14 @@ pub fn router(state: Shared) -> Router {
 }
 
 #[cfg_attr(feature = "openapi", utoipa::path(get, path = "/api/reader/shelf", tag = "shelf",
-    summary = "书架：所有书 + 进度",
+    summary = "书架：所有书 + 进度 + 书签",
     responses((status = 200, body = BooksBody))))]
 async fn list_shelf(State(st): State<Shared>) -> Json<BooksBody> {
     let st = st.read().await;
     Json(BooksBody {
         books: st.shelf.books.clone(),
         progress: st.shelf.progress.clone(),
+        bookmarks: st.bookmarks.clone(),
     })
 }
 
@@ -2307,6 +2314,80 @@ mod tests {
         )
         .await;
         assert_eq!(s, StatusCode::BAD_REQUEST);
+    }
+
+    /// 书架一次带齐书签：前端不该为每本书再打一次 /bookmarks（N+1）。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn shelf_carries_bookmarks_so_cards_need_no_extra_requests() {
+        let home = tmp_home("shelf-bm");
+        let app = app_with_store(&home);
+
+        for body in [
+            r#"{"id":"op","title":"海贼王 第01卷","pages":10,"kind":"comic"}"#,
+            r#"{"id":"bs","title":"Berserk","pages":5,"kind":"comic"}"#,
+        ] {
+            let (s, _) = call(&app, json_req("POST", "/api/reader/shelf", body)).await;
+            assert_eq!(s, StatusCode::NO_CONTENT);
+        }
+
+        // 没标书签时字段存在且为空数组（不是 null），前端少一个判空分支
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        let shelf: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(shelf["bookmarks"], serde_json::json!([]), "{body}");
+
+        for body in [
+            r#"{"book":"op","page":3}"#,
+            r#"{"book":"op","page":7}"#,
+            r#"{"book":"bs","page":1}"#,
+        ] {
+            let (s, resp) = call(&app, json_req("POST", "/api/reader/bookmarks", body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{resp}");
+        }
+
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        let shelf: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let bms = shelf["bookmarks"].as_array().expect("arr");
+        assert_eq!(bms.len(), 3, "{body}");
+        // 分给各本书：op 两条、bs 一条
+        let count = |id: &str| bms.iter().filter(|b| b["book"] == id).count();
+        assert_eq!(count("op"), 2);
+        assert_eq!(count("bs"), 1);
+
+        // 删掉书签，书架立刻跟着少
+        let (s, _) = call(
+            &app,
+            Request::delete("/api/reader/bookmarks/op/3")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NO_CONTENT);
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        let shelf: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(
+            shelf["bookmarks"].as_array().expect("arr").len(),
+            2,
+            "{body}"
+        );
     }
 
     /// 书签：标 → 列 → 幂等覆盖 → 越界拒绝 → 删 → 删书连带清 → 重启仍在。

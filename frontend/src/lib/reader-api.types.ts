@@ -233,7 +233,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 书架：所有书 + 进度 */
+        /** 书架：所有书 + 进度 + 书签 */
         get: operations["list_shelf"];
         put?: never;
         /** 新增/更新一本书 */
@@ -382,8 +382,15 @@ export interface components {
         BookmarksBody: {
             bookmarks: components["schemas"]["Bookmark"][];
         };
-        /** @description 书架响应：书 + 进度（两段一起给，前端一次渲染完）。 */
+        /**
+         * @description 书架响应：书 + 进度 + 书签（三段一起给，前端一次渲染完）。
+         *
+         *     书签一起给的理由：书架卡片要显示「N 个书签」，让前端为每本书再打一次
+         *     `/bookmarks` 是 N+1 次请求，书架一多就卡在首屏。
+         */
         BooksBody: {
+            /** @description 全部书签，按书分组交给前端（不带备注正文以外的加工） */
+            bookmarks?: components["schemas"]["Bookmark"][];
             books: components["schemas"]["Book"][];
             progress: components["schemas"]["Progress"][];
         };

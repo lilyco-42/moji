@@ -1888,6 +1888,16 @@ zh = "已取消第 {n} 页书签"
 en = "Removed bookmark at p.{n}"
 
 [[message]]
+key = "moji.bookmarkCount"
+zh = "{n} 个书签"
+en = "{n} bookmarks"
+
+[[message]]
+key = "moji.bookmarkCountJump"
+zh = "跳到第 {n} 页的书签"
+en = "Jump to bookmark at p.{n}"
+
+[[message]]
 key = "moji.modePaged"
 zh = "整页翻（点这里切连续滚动）"
 en = "Paged (click for continuous scroll)"

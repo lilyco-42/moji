@@ -382,6 +382,8 @@ export const ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ["moji.bookmarkOn", "已加书签，再点取消", "Bookmarked — click to remove"],
   ["moji.bookmarkEmpty", "这本书还没有书签", "No bookmarks in this book"],
   ["moji.bookmarkGone", "已取消第 {n} 页书签", "Removed bookmark at p.{n}"],
+  ["moji.bookmarkCount", "{n} 个书签", "{n} bookmarks"],
+  ["moji.bookmarkCountJump", "跳到第 {n} 页的书签", "Jump to bookmark at p.{n}"],
   ["moji.modePaged", "整页翻（点这里切连续滚动）", "Paged (click for continuous scroll)"],
   ["moji.modeScroll", "连续滚动（条漫模式，点这里切回整页）", "Continuous scroll (click for paged)"],
 ];
