@@ -1678,6 +1678,11 @@ zh = "{n} 个对端在线"
 en = "{n} peers online"
 
 [[message]]
+key = "moji.swapRelayQuota"
+zh = "中继配额 {used}/{limit}"
+en = "Relay quota {used}/{limit}"
+
+[[message]]
 key = "moji.swapDeferred"
 zh = "{n} 页因限速排队中"
 en = "{n} pages queued behind the rate limit"

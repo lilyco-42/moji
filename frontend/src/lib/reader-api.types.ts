@@ -670,6 +670,13 @@ export interface components {
             /** @description 当前对端数（上限见配置 `swap.max_peers`） */
             peers: number;
             /**
+             * Format: int32
+             * @description 中继配额上限（0 = 不限）
+             */
+            relay_limit: number;
+            /** @description 已占用的中继分配数 */
+            relay_used: number;
+            /**
              * Format: int64
              * @description 本窗口已用字节
              */

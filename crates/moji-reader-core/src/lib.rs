@@ -24,6 +24,9 @@ pub mod pack;
 /// 换页发送预算（别把上行占死）。
 #[cfg(feature = "p2p")]
 pub mod rate_limit;
+/// 中继配额（TURN 服务器上能同时占几个分配）。
+#[cfg(feature = "p2p")]
+pub mod relay_quota;
 /// STUN 公网地址探测（NAT 后的 srflx 候选）。
 #[cfg(feature = "p2p")]
 pub mod stun;
@@ -239,6 +242,14 @@ pub struct SwapPolicy {
     /// 局域网两台自己的设备，限速只会让人等；跨网换页再按需打开。
     #[serde(default)]
     pub max_bitrate_bps: u64,
+    /// 最多同时占几个 TURN 分配（0 = 不限）。
+    ///
+    /// TURN 服务器的配额是**按 IP + 用户名**算的（典型 4~16），每个对端一份
+    /// `TurnClient` 就占一个分配。超了之后服务器返回 486 Allocation Quota Reached，
+    /// 表现是「第 N 个对端连不上」而前 N-1 个都正常——用户看不出规律。所以本地先记账，
+    /// 超了就在 `swap/offer` 明确报「配额满了」。用公共 TURN 服务时按实际配额填。
+    #[serde(default)]
+    pub max_relay_allocations: u8,
 }
 
 /// 默认只监听本机：换页 socket 一旦绑到外网网卡，同局域网的任何人都能往这个端口发包，
@@ -357,6 +368,14 @@ impl ReaderConfig {
             return Err(ReaderError::Config(format!(
                 "swap.max_bitrate_bps 最多 1000000000（1 Gbps），当前 {}",
                 self.swap.max_bitrate_bps
+            )));
+        }
+        // 上限 64：和 `max_peers` 同量级。TURN 服务器给的配额再大也不该超过这个数，
+        // 超过 64 更可能是把「字节数」写进了「分配个数」。
+        if self.swap.max_relay_allocations > 64 {
+            return Err(ReaderError::Config(format!(
+                "swap.max_relay_allocations 最多 64，当前 {}",
+                self.swap.max_relay_allocations
             )));
         }
         if !(1024..=256 * 1024).contains(&self.swap.max_frame_bytes) {
@@ -875,6 +894,7 @@ mod swap_policy_tests {
                 "not-a-turn-url".into(),
             ],
             max_bitrate_bps: 0,
+            max_relay_allocations: 0,
         };
         let net = SwapNet::from_policy(&policy);
         assert_eq!(net.bind, "127.0.0.1:0");

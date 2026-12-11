@@ -21,6 +21,11 @@ bind = "127.0.0.1:0"
 # 跨网换页时打开它，别把自己的上行占死——否则同时开会/传文件会一起变卡。
 #   8000000 = 8 Mbps
 max_bitrate_bps = 0
+# 最多同时占几个 TURN 分配（0 = 不限，默认）。TURN 服务器的配额是按「IP + 用户名」
+# 算的（典型 4~16），每个对端一份中继就占一个。超了服务器会回 486 Allocation Quota
+# Reached——表现是「第 N 个对端连不上」而前面几个都正常，很难查。填上实际配额，
+# 本地就会提前拦下并明确报「配额满了」。用公共 TURN 服务时务必填。
+max_relay_allocations = 0
 # STUN 服务器：两端都在 NAT 后时，用它拿到自己的公网地址当 srflx 候选。
 # 留空 = 只发 host 候选（同局域网仍可连，跨网不行）。示例：
 #   stun_servers = ["stun.l.google.com:19302", "stun.cloudflare.com:3478"]

@@ -247,6 +247,22 @@ export function MojiSwap({ knownBook }: { knownBook?: string }) {
               {t("moji.swapPeers", { n: String(state.peers) })}
             </span>
           ) : null}
+          {/* 配额要说出来：配额满了的新对端会被静默跳过（只剩直连），
+              不说的话「第三台连不上」会变成悬案 */}
+          {state && state.relay_limit > 0 ? (
+            <span
+              className={
+                state.relay_used >= state.relay_limit
+                  ? "text-[11px] text-amber-600 dark:text-amber-500"
+                  : "text-[11px] text-muted-foreground"
+              }
+            >
+              {t("moji.swapRelayQuota", {
+                used: String(state.relay_used),
+                limit: String(state.relay_limit),
+              })}
+            </span>
+          ) : null}
           {/* 排队中要说出来：不然「发了没反应」和「在限速排队」看起来一模一样 */}
           {state && state.deferred > 0 ? (
             <span className="text-[11px] text-amber-600 dark:text-amber-500">

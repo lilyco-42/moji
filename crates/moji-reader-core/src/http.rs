@@ -51,6 +51,8 @@ pub struct ReaderState {
     pub max_bitrate_bps: u64,
     /// 同时在线的对端上限，来自 `swap.max_peers`。超了 `swap_offer`/`swap_answer` 报 `RoomFull`。
     pub max_peers: u8,
+    /// 最多同时占几个 TURN 分配，来自 `swap.max_relay_allocations`，0 = 不限。
+    pub max_relay_allocations: u8,
     /// 对端多久没动静就清掉，来自 `swap.session_timeout_secs`。
     /// 不清的话 `max_peers` 会被死会话占满——用户重连几次就「房间满了」，而房间里其实没人。
     pub peer_timeout: std::time::Duration,
@@ -90,6 +92,7 @@ impl Default for ReaderState {
             max_bytes: 4 * 1024 * 1024 * 1024,
             frame_bytes: default_frame_bytes(),
             max_bitrate_bps: 0,
+            max_relay_allocations: 0,
             max_peers: 4,
             peer_timeout: std::time::Duration::from_secs(600),
             home: None,
@@ -126,6 +129,7 @@ impl ReaderState {
             max_bytes: cfg.cache.max_bytes,
             frame_bytes: cfg.swap.max_frame_bytes,
             max_bitrate_bps: cfg.swap.max_bitrate_bps,
+            max_relay_allocations: cfg.swap.max_relay_allocations,
             max_peers: cfg.swap.max_peers,
             peer_timeout: std::time::Duration::from_secs(cfg.swap.session_timeout_secs),
             home: None,
@@ -173,6 +177,7 @@ impl ReaderState {
             max_bytes: cfg.cache.max_bytes,
             frame_bytes: cfg.swap.max_frame_bytes,
             max_bitrate_bps: cfg.swap.max_bitrate_bps,
+            max_relay_allocations: cfg.swap.max_relay_allocations,
             max_peers: cfg.swap.max_peers,
             peer_timeout: std::time::Duration::from_secs(cfg.swap.session_timeout_secs),
             home: None,
@@ -1051,6 +1056,10 @@ pub struct SwapRuntime {
     pub deferred: Vec<(String, String, u32)>,
     /// 已因限速推迟过多少页（诊断用：用户能看出「在排队」而不是「卡死了」）
     pub throttled: u32,
+    /// 中继配额账本：TURN 服务器上能同时占几个分配。
+    ///
+    /// 记账对象是对端 id：分配跟着对端生命周期走，对端被清掉时 `release` 一笔。
+    pub quota: crate::relay_quota::RelayQuota,
     /// 多久没动静就把对端清掉（`swap.session_timeout_secs`）。
     /// 0 表示不清理——只在调试时用，正常路径永远不清会让房间被死会话占满。
     pub peer_timeout: std::time::Duration,
@@ -1103,6 +1112,10 @@ pub struct SwapStateView {
     pub limit_bytes_per_sec: u64,
     /// 本窗口已用字节
     pub sent_this_window: u64,
+    /// 中继配额上限（0 = 不限）
+    pub relay_limit: u8,
+    /// 已占用的中继分配数
+    pub relay_used: usize,
     pub log: Vec<String>,
 }
 
@@ -1317,6 +1330,15 @@ impl ReaderState {
             // 这个对端排在队里的请求也一并丢掉：它已经不在列表里，
             // 留着只会在下一轮被 `position` 查不到而悄悄消失，不如现在记账。
             self.swap.deferred.retain(|(peer_id, _, _)| peer_id != id);
+            // 中继分配跟着对端一起没：不释放的话，配额会被死对端永久占着，
+            // 表现和「max_peers 被死会话占满」一模一样，只是更难查（日志里只有 TURN 486）。
+            if self.swap.quota.release(id) {
+                self.swap.log.push(format!(
+                    "[{id}] 中继分配已释放（配额 {}/{}）",
+                    self.swap.quota.used(),
+                    self.swap.quota.limit()
+                ));
+            }
         }
         reaped.len()
     }
@@ -1487,6 +1509,9 @@ fn apply_swap_policy(state: &mut ReaderState) {
         .swap
         .rate
         .set_limit(state.max_bitrate_bps.saturating_div(8));
+    // 配额同样按配置同步。改小之后已有分配不会立刻被踢（那会让正在读的书断掉），
+    // 只是不再接受新的——`has_room()` 自然返回 false。
+    state.swap.quota.set_limit(state.max_relay_allocations);
 }
 
 /// 同上，作用于 Peer 自身。
@@ -1510,13 +1535,34 @@ fn apply_swap_policy_to_peer(
 fn gather_relay(
     peer: &mut crate::p2p::Peer,
     turn: &[crate::turn::TurnServer],
+    quota: &mut crate::relay_quota::RelayQuota,
+    peer_id: &str,
     log: &mut Vec<String>,
 ) {
+    // 没配 TURN 就没什么可占的：配额只在真要分配时才有意义
+    if turn.is_empty() {
+        return;
+    }
+    // 先查名额再分配。反过来的话，服务器返回 486 时我们已经把配额用掉一格，
+    // 而且用户看到的是一句服务器原话，不是「你自己设的上限到了」。
+    if !quota.has_room() {
+        log.push(format!(
+            "中继配额已满（{}/{}），本轮不申请中继：跨网对端会连不上，直连仍可用",
+            quota.used(),
+            quota.limit()
+        ));
+        return;
+    }
     for server in turn {
         let label = format!("{}:{}", server.host, server.port);
         match peer.allocate_relay(server.clone(), std::time::Duration::from_millis(1500)) {
             Ok(addr) => {
-                log.push(format!("TURN 中继地址：{addr}（经 {label}）"));
+                quota.acquire(peer_id);
+                log.push(format!(
+                    "TURN 中继地址：{addr}（经 {label}；配额 {}/{}）",
+                    quota.used(),
+                    quota.limit()
+                ));
                 return;
             }
             Err(err) => log.push(format!("TURN 分配失败（{label}）：{err}")),
@@ -1548,7 +1594,15 @@ pub async fn swap_offer(State(st): State<Shared>) -> Result<Json<SwapSdp>, Reade
     apply_swap_policy(&mut g);
     let got = apply_swap_policy_to_peer(&mut peer, g.frame_bytes, &stun);
     log_reflexive(&mut g.swap.log, &got);
-    gather_relay(&mut peer, &turn, &mut g.swap.log);
+    let peer_id = peer
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| "peer-pending".to_string());
+    // 借用拆开：quota 与 log 同属 `g.swap`，直接两次 `&mut g.swap.*` 会被当成重复借用
+    {
+        let rt = &mut g.swap;
+        gather_relay(&mut peer, &turn, &mut rt.quota, &peer_id, &mut rt.log);
+    }
     let sdp = peer.create_offer()?;
     g.push_peer(peer)?;
     g.swap.log.push("已生成 offer，把这段文本交给对端".into());
@@ -1572,7 +1626,15 @@ pub async fn swap_answer(
     apply_swap_policy(&mut g);
     let got = apply_swap_policy_to_peer(&mut peer, g.frame_bytes, &stun);
     log_reflexive(&mut g.swap.log, &got);
-    gather_relay(&mut peer, &turn, &mut g.swap.log);
+    let peer_id = peer
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_else(|_| "peer-pending".to_string());
+    // 借用拆开：quota 与 log 同属 `g.swap`，直接两次 `&mut g.swap.*` 会被当成重复借用
+    {
+        let rt = &mut g.swap;
+        gather_relay(&mut peer, &turn, &mut rt.quota, &peer_id, &mut rt.log);
+    }
     let sdp = peer.accept_offer(&req.sdp)?;
     peer.drive()?;
     g.push_peer(peer)?;
@@ -1642,6 +1704,8 @@ pub async fn swap_state(State(st): State<Shared>) -> Json<SwapStateView> {
         throttled: g.swap.throttled,
         limit_bytes_per_sec: g.swap.rate.limit() / 8,
         sent_this_window: g.swap.rate.used(),
+        relay_limit: g.swap.quota.limit(),
+        relay_used: g.swap.quota.used(),
         log: g
             .swap
             .log
@@ -3362,6 +3426,88 @@ mod tests {
             .push_peer(crate::p2p::Peer::new(&bind).expect("新对端"))
             .expect("清掉死会话后应该还有位置");
         assert_eq!(state.swap.peers.len(), 1);
+    }
+
+    /// 死对端被清掉时，它占的中继配额要一起释放。
+    ///
+    /// 不释放的话配额会被死对端永久占着——表现和「max_peers 被死会话占满」一样，
+    /// 但更难查：日志里只有 TURN 服务器的 486，看不出是谁占的。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn reaping_a_peer_releases_its_relay_quota() {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let mut state = ReaderState::open(
+            &cfg,
+            #[cfg(feature = "sqlite")]
+            {
+                Store::open(std::env::temp_dir().join("moji-reap-quota.db")).expect("打开库")
+            },
+        )
+        .expect("建状态");
+        state.swap.quota.set_limit(1);
+        let bind = state.swap_net.bind.clone();
+        let peer = crate::p2p::Peer::new(&bind).expect("对端");
+        let id = peer.local_addr().expect("addr").to_string();
+        state.push_peer(peer).expect("第一位");
+        assert!(state.swap.quota.acquire(&id));
+        assert_eq!(state.swap.quota.used(), 1);
+        assert!(!state.swap.quota.has_room(), "配额已满");
+
+        state.swap.peer_timeout = std::time::Duration::from_secs(1);
+        state.swap.peers[0].last_active =
+            std::time::Instant::now() - std::time::Duration::from_secs(5);
+        let mut peers = std::mem::take(&mut state.swap.peers);
+        assert_eq!(state.reap_stale_peers(&mut peers), 1);
+        state.swap.peers = peers;
+
+        assert_eq!(state.swap.quota.used(), 0, "死对端的配额要还回来");
+        assert!(state.swap.quota.has_room(), "释放后能再占");
+        assert!(
+            state.swap.log.iter().any(|l| l.contains("中继分配已释放")),
+            "释放要留日志：{:?}",
+            state.swap.log
+        );
+    }
+
+    /// 配额满了就不申请中继，而且要明确说「是你设的上限到了」。
+    ///
+    /// 对比的是「发出去等服务器回 486」：那时用户看到的是一句服务器原话，
+    /// 而真正的原因（本地配额）根本没出现在日志里。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn relay_is_skipped_with_a_clear_log_when_quota_is_full() {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let mut state = ReaderState::open(
+            &cfg,
+            #[cfg(feature = "sqlite")]
+            {
+                Store::open(std::env::temp_dir().join("moji-quota-full.db")).expect("打开库")
+            },
+        )
+        .expect("建状态");
+        let bind = state.swap_net.bind.clone();
+        let mut peer = crate::p2p::Peer::new(&bind).expect("对端");
+
+        // 配额 1，已被别人占满
+        state.swap.quota.set_limit(1);
+        state.swap.quota.acquire("someone-else");
+        let mut log = Vec::new();
+        // 用本地地址当 TURN 服务器：配额满了就不该真的去分配（连都不该连）
+        let turn =
+            vec![crate::turn::TurnServer::parse("turn:127.0.0.1:9?user=u&pass=p").expect("解析")];
+        {
+            let rt = &mut state.swap;
+            gather_relay(&mut peer, &turn, &mut rt.quota, "new-peer", &mut log);
+        }
+        assert_eq!(state.swap.quota.used(), 1, "配额满了不该多占");
+        assert!(
+            log.iter().any(|l| l.contains("中继配额已满")),
+            "要明确说配额满了：{log:?}"
+        );
+        assert!(
+            !log.iter().any(|l| l.contains("TURN 分配失败")),
+            "配额满了就不该真去分配：{log:?}"
+        );
     }
 
     /// 连着却静默的对端不能被清：它可能只是暂时没在要页，清了会让正在读的那本断掉。

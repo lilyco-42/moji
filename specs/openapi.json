@@ -1802,6 +1802,8 @@
           "throttled",
           "limit_bytes_per_sec",
           "sent_this_window",
+          "relay_limit",
+          "relay_used",
           "log"
         ],
         "properties": {
@@ -1837,6 +1839,17 @@
           "peers": {
             "type": "integer",
             "description": "当前对端数（上限见配置 `swap.max_peers`）",
+            "minimum": 0
+          },
+          "relay_limit": {
+            "type": "integer",
+            "format": "int32",
+            "description": "中继配额上限（0 = 不限）",
+            "minimum": 0
+          },
+          "relay_used": {
+            "type": "integer",
+            "description": "已占用的中继分配数",
             "minimum": 0
           },
           "sent_this_window": {
