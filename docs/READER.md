@@ -435,7 +435,7 @@ cd frontend && bun run api:types    # = bunx openapi-typescript ../specs/openapi
 - `--no-default-features --lib`（Android/iOS/OHOS 静态库）不编 utoipa，体积零增长；
 - 契约里 `Id` 出现在 schema 上，是 `kuake-protocol` 的 `openapi` feature 把它导出的 newtype。
 
-## 跨 NAT：STUN 拿 srflx 候选（`swap.stun_servers` / `swap.bind`）
+## 跨 NAT：STUN 拿 srflx 候选，TURN 兜底中继（`swap.stun_servers` / `swap.turn_servers` / `swap.bind`）
 
 P5 之前只有 host candidate —— 两端在同一个 NAT 后面才能连上。家宽/移动网下这等于不可用。
 现在补了最小一步：**问 STUN 要公网地址，登记成 srflx 候选**。
@@ -445,6 +445,7 @@ moji.toml
 [swap]
 bind = "127.0.0.1:0"                                        # 跨机换页改成 "0.0.0.0:0"
 stun_servers = ["stun.l.google.com:19302"]                  # 留空 = 只发 host 候选
+turn_servers = ["turn:turn.example.com:3478?user=me&pass=SECRET"]  # 对称 NAT 的唯一出路
 ```
 
 实现要点（`crates/moji-reader-core/src/stun.rs` + `p2p.rs::gather_reflexive`）：
@@ -462,9 +463,39 @@ stun_servers = ["stun.l.google.com:19302"]                  # 留空 = 只发 ho
 gather 回来的地址进 `reflexive_addrs()`，且生成的 offer SDP 里出现 `a=candidate:… typ srflx`；
 拿不到时 offer 只有 `typ host`，不 panic、不阻塞。
 
-**没做的**：TURN。中继要分配、鉴权、租约，是另一套状态机；接口留好了——
-`Peer` 里加 `Candidate::relayed(...)` + `add_local_candidate` 即可，不用动上层。
-对称 NAT / 企业防火墙仍需要它。
+## TURN 中继（`swap.turn_servers`）
+
+STUN 只在两端 NAT 都「好说话」时管用。对称 NAT / 企业防火墙下唯一的路是中继：
+
+```
+[swap]
+turn_servers = ["turn:turn.example.com:3478?user=me&pass=SECRET"]
+```
+
+实现要点（`crates/moji-reader-core/src/turn.rs` + `p2p.rs`）：
+
+- `TurnServer::parse` 只做**语法**解析，DNS 推迟到真正分配时——配置里写一个当前解析不了的
+  域名不该让服务起不来（`ReaderConfig::validate` 同理，只查格式）。
+- `Peer::allocate_relay` 走完整 Long-Term Credential 流程：401 + REALM/NONCE → 带
+  MESSAGE-INTEGRITY 重发 → 拿 `XOR-RELAYED-ADDRESS`，再 `Candidate::relayed(...)` 登记。
+  租约到期前 `refresh` 续。
+- 收发路径：**只有对端地址等于中继候选时才装 ChannelData**。直连路径照旧走裸包，
+  不然每帧都多一次 channel 绑定判断。首次往中继发东西时才绑 channel——绑定要一个往返，
+  没流量时不必付这个钱。
+- 入包侧：`source == TURN 服务器地址` 且是本客户端帧（前 2 字节在 channel 段，或
+  magic cookie 对得上）才拆包，其余当普通 STUN/裸包放行。
+- 分配失败**会显式写进** `GET /api/reader/swap/state` 的 `log`
+  （`TURN 分配失败（host:port）：…`），不像 STUN 那样静默——因为这就是唯一的路，
+  用户得知道为什么连不上。
+- 多台 TURN 按配置顺序试，第一台成功即停。
+
+实测（`p2p::tests::allocate_relay_registers_candidate_and_is_optional`、
+`turn::tests::allocates_and_relays_through_fake_server`）：假 TURN 服务器上完成分配 +
+channel 绑定 + ChannelData 回环，`relayed_addr()` 有值、offer 里出现 `typ relay`；
+指向无人监听的端口时返回 Err 且会话不受影响（`relayed_addr()` 仍为 None）。
+
+**仍未做的**：中继带宽配额、`XOR-PEER-ADDRESS` 白名单以外的权限刷新策略
+（现在靠 `refresh` 顺带续 permission），以及 CBR/RAR 格式。
 
 ## 导入路径不再写死（`GET /api/reader/env`）
 

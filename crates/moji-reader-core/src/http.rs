@@ -1213,6 +1213,28 @@ fn apply_swap_policy_to_peer(
     peer.gather_reflexive(stun, std::time::Duration::from_millis(800))
 }
 
+/// 申请中继候选，把结果写进会话日志。
+///
+/// 和 STUN 不同，**配置了 TURN 却分配失败**是真问题（对称 NAT 下这就是唯一的路），
+/// 所以失败要明确写进 `log`，让用户看到「为什么跨网连不上」而不是干等。
+#[cfg(feature = "p2p")]
+fn gather_relay(
+    peer: &mut crate::p2p::Peer,
+    turn: &[crate::turn::TurnServer],
+    log: &mut Vec<String>,
+) {
+    for server in turn {
+        let label = format!("{}:{}", server.host, server.port);
+        match peer.allocate_relay(server.clone(), std::time::Duration::from_millis(1500)) {
+            Ok(addr) => {
+                log.push(format!("TURN 中继地址：{addr}（经 {label}）"));
+                return;
+            }
+            Err(err) => log.push(format!("TURN 分配失败（{label}）：{err}")),
+        }
+    }
+}
+
 /// 把 STUN 结果写进会话日志（`GET /api/reader/swap/state` 的 `log` 里能看到）。
 #[cfg(feature = "p2p")]
 fn log_reflexive(log: &mut Vec<String>, got: &[std::net::SocketAddr]) {
@@ -1232,10 +1254,12 @@ pub async fn swap_offer(State(st): State<Shared>) -> Result<Json<SwapSdp>, Reade
     let mut g = st.write().await;
     let bind = g.swap_net.bind.clone();
     let stun = g.swap_net.stun.clone();
+    let turn = g.swap_net.turn.clone();
     let mut peer = crate::p2p::Peer::new(&bind)?;
     apply_swap_policy(&mut g);
     let got = apply_swap_policy_to_peer(&mut peer, g.frame_bytes, &stun);
     log_reflexive(&mut g.swap.log, &got);
+    gather_relay(&mut peer, &turn, &mut g.swap.log);
     let sdp = peer.create_offer()?;
     g.swap.peer = Some(peer);
     g.swap.log.push("已生成 offer，把这段文本交给对端".into());
@@ -1254,10 +1278,12 @@ pub async fn swap_answer(
     let mut g = st.write().await;
     let bind = g.swap_net.bind.clone();
     let stun = g.swap_net.stun.clone();
+    let turn = g.swap_net.turn.clone();
     let mut peer = crate::p2p::Peer::new(&bind)?;
     apply_swap_policy(&mut g);
     let got = apply_swap_policy_to_peer(&mut peer, g.frame_bytes, &stun);
     log_reflexive(&mut g.swap.log, &got);
+    gather_relay(&mut peer, &turn, &mut g.swap.log);
     let sdp = peer.accept_offer(&req.sdp)?;
     peer.drive()?;
     g.swap.peer = Some(peer);

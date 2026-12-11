@@ -374,6 +374,23 @@ impl TurnClient {
         );
     }
 
+    /// 这一帧看起来像 TURN 服务器发来的吗？只用来判断「能不能早退」，不解析内容。
+    ///
+    /// 换页 socket 上会混进三种包：对端直连的 WebRTC（STUN 绑定请求 / DTLS，**没有** MAGIC）、
+    /// 中继回来的 ChannelData（前两字节是 channel 号）、TURN 自己的控制响应。
+    /// `drive()` 每轮都要问一次，所以这里只看前 8 字节，不做任何校验：
+    /// 真包交给 [`unwrap_inbound`](Self::unwrap_inbound)，它做严格检查。
+    pub fn looks_like_server_frame(&self, buf: &[u8]) -> bool {
+        if buf.len() < 4 {
+            return false;
+        }
+        let first = u16::from_be_bytes([buf[0], buf[1]]);
+        if (FIRST_CHANNEL..=0x7FFF).contains(&first) {
+            return true;
+        }
+        buf.len() >= 8 && buf[4..8] == MAGIC.to_be_bytes()
+    }
+
     /// 服务器地址（`drive` 里要按它认出「这包是中继回来的」）。
     pub fn server_addr(&self) -> SocketAddr {
         self.server_addr
@@ -634,25 +651,34 @@ mod tests {
         let nonce = "abc123";
         let password = "pw";
 
+        // 假服务器要知道把回环帧送回哪个客户端：真实服务器是从分配的 5 元组里知道的，
+        // 这里记「最后发过 Allocate 的那个地址」。
+        let client_addr = std::sync::Arc::new(std::sync::Mutex::new(None::<SocketAddr>));
+        let client_addr_srv = std::sync::Arc::clone(&client_addr);
+
         let handle = thread::spawn(move || {
             let mut buf = vec![0u8; 2048];
             let mut relayed: Option<SocketAddr> = None;
-            let mut peer_seen: Option<SocketAddr> = None;
             let mut channel = 0u16;
             while let Ok((n, from)) = server_socket.recv_from(&mut buf) {
                 let first = u16::from_be_bytes([buf[0], buf[1]]);
                 if (0x4000..=0x7FFF).contains(&first) {
-                    // ChannelData：把负载当成「对端发来的」原样送回（回环中继）
+                    // ChannelData：把负载当成「对端发来的」原样送回客户端（回环中继）。
+                    // 注意方向：真实 TURN 是「客户端 --ChannelData--> 服务器 --Data--> 对端」，
+                    // 回环时对端就是自己，所以服务器把内容再包成 ChannelData 发回**客户端**，
+                    // 不是发给 peer_seen（那是客户端自己在 socket 上的地址，发过去等于发回自己
+                    // 的同一个 socket，测试就测不出中继路径）。
                     let len = u16::from_be_bytes([buf[2], buf[3]]) as usize;
                     let payload = &buf[4..4 + len];
-                    let peer = peer_seen.unwrap();
+                    let target = client_addr_srv.lock().unwrap().unwrap_or(from);
                     let mut out = Vec::new();
                     out.extend_from_slice(&channel.to_be_bytes());
                     out.extend_from_slice(&(payload.len() as u16).to_be_bytes());
                     out.extend_from_slice(payload);
-                    server_socket.send_to(&out, peer).unwrap();
+                    server_socket.send_to(&out, target).unwrap();
                     continue;
                 }
+                *client_addr_srv.lock().unwrap() = Some(from);
                 let Some(parsed) = Parsed::parse(&buf[..n]) else {
                     continue;
                 };
@@ -679,9 +705,9 @@ mod tests {
                         (ALLOCATE_SUCCESS, b)
                     }
                     CREATE_PERMISSION | CHANNEL_BIND => {
-                        if let Some(peer) = parsed.addr(ATTR_XOR_PEER) {
-                            peer_seen = Some(peer);
-                        }
+                        // 真实服务器会记下 X-OR-PEER 做权限校验；这个假服务器不需要
+                        // （回环中继一律发回客户端），但地址解析失败仍说明客户端包不对。
+                        let _ = parsed.addr(ATTR_XOR_PEER);
                         if let Some(ch) = parsed.value(ATTR_CHANNEL_NUMBER) {
                             channel = u16::from_be_bytes([ch[0], ch[1]]);
                         }

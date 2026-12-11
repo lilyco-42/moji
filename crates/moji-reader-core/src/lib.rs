@@ -220,6 +220,12 @@ pub struct SwapPolicy {
     /// 换页 socket 绑哪个地址。默认只绑回环（安全默认）；跨机换页要改成 `0.0.0.0:0`。
     #[serde(default = "default_swap_bind")]
     pub bind: String,
+    /// TURN 中继服务器（`turn:host:port?user=NAME&pass=SECRET`）。
+    ///
+    /// STUN 只能让两个「好 NAT」直连；对称 NAT / 企业防火墙下唯一的出路是中继。
+    /// 留空则不申请中继候选（只有 host/srflx，跨网会连不上）。
+    #[serde(default)]
+    pub turn_servers: Vec<String>,
 }
 
 /// 默认只监听本机：换页 socket 一旦绑到外网网卡，同局域网的任何人都能往这个端口发包，
@@ -235,6 +241,8 @@ pub struct SwapNet {
     pub bind: String,
     /// 解析好的 STUN 服务器（`swap.stun_servers`），解析失败的条目被丢掉并记在 `warned` 里
     pub stun: Vec<std::net::SocketAddr>,
+    /// 解析好的 TURN 服务器（`swap.turn_servers`），只做语法解析，DNS 推迟到分配时
+    pub turn: Vec<crate::turn::TurnServer>,
     /// 解析失败/被忽略的服务器原文，启动日志里提示用
     pub warned: Vec<String>,
 }
@@ -254,6 +262,17 @@ impl SwapNet {
             #[cfg(not(feature = "p2p"))]
             warned.push(raw.clone());
         }
+        #[cfg_attr(not(feature = "p2p"), allow(unused_mut))]
+        let mut turn = Vec::new();
+        for raw in &policy.turn_servers {
+            #[cfg(feature = "p2p")]
+            match crate::turn::TurnServer::parse(raw) {
+                Ok(server) => turn.push(server),
+                Err(_) => warned.push(raw.clone()),
+            }
+            #[cfg(not(feature = "p2p"))]
+            warned.push(raw.clone());
+        }
         if policy.bind.trim().is_empty() {
             warned.push("swap.bind 为空，退回回环".into());
         }
@@ -264,6 +283,7 @@ impl SwapNet {
                 policy.bind.clone()
             },
             stun,
+            turn,
             warned,
         }
     }
@@ -299,6 +319,13 @@ impl ReaderConfig {
                     "swap.stun_servers 里的地址非法：{raw}（应形如 stun.example.com:3478）"
                 )));
             }
+        }
+        for raw in &self.swap.turn_servers {
+            if raw.trim().is_empty() {
+                return Err(ReaderError::Config("swap.turn_servers 里有空字符串".into()));
+            }
+            // 只校验语法（不查 DNS）：配置里写一个离线也能解析的域名是允许的。
+            crate::turn::TurnServer::parse(raw)?;
         }
         if !(1024..=256 * 1024).contains(&self.swap.max_frame_bytes) {
             return Err(ReaderError::Config(format!(
@@ -797,15 +824,21 @@ mod swap_policy_tests {
             max_frame_bytes: 32 * 1024,
             stun_servers: vec!["127.0.0.1:3478".into(), "nope".into()],
             bind: default_swap_bind(),
+            turn_servers: vec![
+                "turn:127.0.0.1:3478?user=u&pass=p".into(),
+                "not-a-turn-url".into(),
+            ],
         };
         let net = SwapNet::from_policy(&policy);
         assert_eq!(net.bind, "127.0.0.1:0");
         #[cfg(feature = "p2p")]
         assert_eq!(net.stun.len(), 1, "合法的那条要留着");
         #[cfg(feature = "p2p")]
+        assert_eq!(net.turn.len(), 1, "合法的那条要留着");
+        #[cfg(feature = "p2p")]
         assert_eq!(
             net.warned,
-            vec!["nope".to_string()],
+            vec!["nope".to_string(), "not-a-turn-url".to_string()],
             "非法的那条要能被日志点出来"
         );
     }

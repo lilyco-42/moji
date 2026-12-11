@@ -19,6 +19,7 @@ use str0m::channel::{ChannelData, ChannelId};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc};
 
+use crate::turn::TurnClient;
 use crate::{Id, ReaderError};
 
 /// 摸一个「本机在默认路由上的出口 IP」。
@@ -40,6 +41,30 @@ fn egress_ip_hint(ipv4: bool) -> Option<std::net::IpAddr> {
     Some(addr.ip())
 }
 
+/// 从一段 SDP 里挑出对端的 **relay 候选地址**（`a=candidate:… typ relay`）。
+///
+/// 为什么只认 relay：直连候选（host/srflx）各自都有本地地址可用，只有 relay 候选
+/// 必须经 TURN 服务器转发——所以「要装 ChannelData 的目的地」永远只可能是它。
+///
+/// 认不出来就返回 `None`：没配 TURN 时 SDP 里本来就没有 relay 候选，这是正常情况。
+fn relay_peer_of(sdp_json: &str) -> Option<SocketAddr> {
+    // str0m 的 sdp 模块是私有的，拿不到 `MediaAttribute::Candidate` 的类型，
+    // 所以直接扫序列化后的 SDP 文本：`"candidate:<foundation> <component> <transport>
+    // <priority> <ip> <port> typ relay ..."`。这样反而更稳——不依赖 str0m 的
+    // 内部类型布局，升版本也不会编译不过。
+    let text = sdp_json.replace("\\r\\n", "\n").replace("\\n", "\n");
+    text.split("candidate:").skip(1).find_map(|rest| {
+        let head: Vec<&str> = rest.split_whitespace().take(8).collect();
+        // 0 foundation, 1 component, 2 transport, 3 priority, 4 ip, 5 port, 6 "typ", 7 kind
+        if head.len() < 8 || head[6] != "typ" || head[7] != "relay" {
+            return None;
+        }
+        let ip: std::net::IpAddr = head[4].parse().ok()?;
+        let port: u16 = head[5].parse().ok()?;
+        Some(SocketAddr::new(ip, port))
+    })
+}
+
 /// DataChannel 标签。两端必须一致，否则 `ChannelOpen` 认不出是哪个通道。
 pub const CHANNEL_LABEL: &str = "moji-pages";
 
@@ -47,6 +72,13 @@ pub const CHANNEL_LABEL: &str = "moji-pages";
 /// 单帧上限的默认值（32 KiB）。实际值来自 `moji.toml` 的 `swap.max_frame_bytes`，
 /// 这里只是「配置没给」时的兜底，别在业务代码里直接引用。
 pub const DEFAULT_MAX_FRAME: usize = 32 * 1024;
+
+/// TURN 控制类请求（Allocate / CreatePermission / ChannelBind / Refresh）的等待上限。
+///
+/// 这些都是一问一答的控制包，不是数据面：等太久会把整个 `drive()` 卡住，
+/// 而 `drive()` 是轮询驱动的（`GET /api/reader/swap/state` 每次都会调），
+/// 卡住就是前端整个卡住。1.5 秒够一个 RTT 到最远的 TURN 节点。
+const RELAY_OP_TIMEOUT: Duration = Duration::from_millis(1500);
 
 /// 一次驱动的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +164,14 @@ pub struct Peer {
     /// 从 STUN 拿到的公网地址（srflx 候选）。str0m 0.26 不暴露本地候选清单，
     /// 这里自己记账，排查跨网问题时能直接看到「有没有拿到公网地址」。
     reflexive: Vec<SocketAddr>,
+    /// TURN 分配（relay 候选）。`None` = 没配或分配失败，此时只能靠 host/srflx 直连。
+    relay: Option<TurnClient>,
+    /// 中继路径要用的对端地址：解析完 SDP 才有，建连前一直是 `None`。
+    ///
+    /// 中继是**双向**的：自己发给对端要 `wrap` 成 ChannelData 发往 TURN 服务器，
+    /// 对端发给自己的包也只会从 TURN 服务器来。所以一旦知道对端在 relay 上的地址，
+    /// 整条链路上所有 WebRTC 包都要按这个地址装包。
+    relay_peer: Option<SocketAddr>,
 }
 
 impl std::fmt::Debug for Peer {
@@ -191,6 +231,8 @@ impl Peer {
             events: Vec::new(),
             max_frame: DEFAULT_MAX_FRAME,
             reflexive: Vec::new(),
+            relay: None,
+            relay_peer: None,
         })
     }
 
@@ -230,6 +272,35 @@ impl Peer {
         got
     }
 
+    /// 问 TURN 服务器要一个中继地址，并把它登记成 relay 候选。
+    ///
+    /// 和 [`gather_reflexive`](Self::gather_reflexive) 一样必须在 `create_offer` /
+    /// `accept_offer` **之前**调用：候选要进 SDP。
+    ///
+    /// 为什么需要它：STUN 只能让两个「好 NAT」直连。对称 NAT（同一内网到不同目的地换端口）
+    /// 和企业防火墙（UDP 出不去）下，直连的候选对怎么打都打不通，只有中继能过。
+    pub fn allocate_relay(
+        &mut self,
+        server: crate::turn::TurnServer,
+        timeout: Duration,
+    ) -> Result<SocketAddr, ReaderError> {
+        let local = self.local_addr()?;
+        let client = TurnClient::allocate(&self.socket, server, timeout)?;
+        let relayed = client.relayed;
+        let candidate = Candidate::relayed(relayed, local, "udp")
+            .map_err(|e| ReaderError::Config(format!("P2P 中继候选构造失败：{e}")))?;
+        if self.rtc.add_local_candidate(candidate).is_none() {
+            return Err(ReaderError::Config(format!("P2P 中继候选被拒：{relayed}")));
+        }
+        self.relay = Some(client);
+        Ok(relayed)
+    }
+
+    /// 已分配的中继地址（没分配就是 `None`）。
+    pub fn relayed_addr(&self) -> Option<SocketAddr> {
+        self.relay.as_ref().map(|c| c.relayed)
+    }
+
     /// 已登记的 srflx 候选（排查「为什么跨网连不上」时看这个）。
     pub fn reflexive_addrs(&self) -> Vec<SocketAddr> {
         self.reflexive.clone()
@@ -262,6 +333,7 @@ impl Peer {
     pub fn accept_offer(&mut self, offer_json: &str) -> Result<String, ReaderError> {
         let offer: SdpOffer = serde_json::from_str(offer_json)
             .map_err(|e| ReaderError::Config(format!("P2P 解析 offer 失败：{e}")))?;
+        self.relay_peer = relay_peer_of(offer_json);
         let answer = self
             .rtc
             .sdp_api()
@@ -281,6 +353,7 @@ impl Peer {
             .ok_or_else(|| ReaderError::Config("P2P 还没有发过 offer，却先收到了 answer".into()))?;
         let answer: SdpAnswer = serde_json::from_str(answer_json)
             .map_err(|e| ReaderError::Config(format!("P2P 解析 answer 失败：{e}")))?;
+        self.relay_peer = relay_peer_of(answer_json);
         self.rtc
             .sdp_api()
             .accept_answer(pending, answer)
@@ -301,17 +374,30 @@ impl Peer {
         }
 
         // 先收包：本机对端可能在上一轮就把包发出来了
+        let local = self.local_addr()?;
         let mut buf = vec![0u8; 2048];
         loop {
             match self.socket.recv_from(&mut buf) {
                 Ok((len, source)) => {
-                    let Ok(contents) = buf[..len].try_into() else {
+                    let packet = &buf[..len];
+                    // 中继回来的包要拆一层 ChannelData：外面那层是 TURN 的，里面才是 WebRTC。
+                    // 拆不出来（不是 ChannelData）就原样往下走——直连路径本来就长这样。
+                    let (source, packet) = match self.relay.as_ref() {
+                        Some(client) if source == client.server_addr() => {
+                            match client.unwrap_inbound(packet) {
+                                Some((from, inner)) => (from, inner),
+                                None => (source, packet.to_vec()),
+                            }
+                        }
+                        _ => (source, packet.to_vec()),
+                    };
+                    let Ok(contents) = packet.as_slice().try_into() else {
                         continue;
                     };
                     let receive = Receive {
                         proto: Protocol::Udp,
                         source,
-                        destination: self.local_addr()?,
+                        destination: local,
                         contents,
                     };
                     if let Err(e) = self.rtc.handle_input(Input::Receive(now, receive)) {
@@ -329,11 +415,12 @@ impl Peer {
         loop {
             match self.rtc.poll_output() {
                 Ok(Output::Transmit(t)) => {
+                    // 中继路径：对端在 relay 上，包要装成 ChannelData 发给 TURN 服务器。
+                    // 装不上（没绑 channel / 太短）就退回直连地址，让直连路径继续试。
+                    let (target, payload) = self.relay_outbound(t.destination, &t.contents)?;
                     self.socket
-                        .send_to(&t.contents, t.destination)
-                        .map_err(|e| {
-                            ReaderError::Io(format!("P2P 发往 {} 失败：{e}", t.destination))
-                        })?;
+                        .send_to(&payload, target)
+                        .map_err(|e| ReaderError::Io(format!("P2P 发往 {target} 失败：{e}")))?;
                 }
                 Ok(Output::Timeout(t)) => {
                     self.next_timeout = t;
@@ -349,6 +436,29 @@ impl Peer {
         }
 
         Ok(std::mem::take(&mut self.events))
+    }
+
+    /// 出站包该发到哪、要不要包一层 ChannelData。
+    ///
+    /// 只有「目的地就是对端在 relay 上的地址」这一种情况走中继：那时外层必须换成
+    /// TURN 服务器地址。其他目的地（host/srflx 直连、STUN 探测）原样发。
+    fn relay_outbound(
+        &mut self,
+        destination: SocketAddr,
+        contents: &[u8],
+    ) -> Result<(SocketAddr, Vec<u8>), ReaderError> {
+        let (Some(peer), Some(client)) = (self.relay_peer, self.relay.as_mut()) else {
+            return Ok((destination, contents.to_vec()));
+        };
+        if destination != peer {
+            return Ok((destination, contents.to_vec()));
+        }
+        // 第一次往中继地址发东西时才绑 channel：绑定要一个往返，没流量时不必付。
+        client.ensure_channel(&self.socket, peer, RELAY_OP_TIMEOUT)?;
+        let wrapped = client
+            .wrap(peer, contents)
+            .ok_or_else(|| ReaderError::Io(format!("P2P 中继装包失败：{peer} 没有可用 channel")))?;
+        Ok((client.server_addr(), wrapped))
     }
 
     fn on_event(&mut self, event: Event) {
@@ -616,6 +726,36 @@ mod tests {
         let offer = peer.create_offer().unwrap();
         assert!(offer.contains("typ host"));
         assert!(!offer.contains("typ srflx"));
+    }
+
+    #[test]
+    fn relay_peer_of_finds_relay_candidate_in_sdp_json() {
+        let raw = r#"{"sdp":"v=0\r\na=candidate:1 1 udp 2130706431 203.0.113.9 5000 typ host\r\na=candidate:2 1 udp 1694498815 198.51.100.4 6000 typ srflx\r\na=candidate:3 1 udp 33554431 192.0.2.7 7000 typ relay\r\n"}"#;
+        assert_eq!(
+            relay_peer_of(raw),
+            Some("192.0.2.7:7000".parse::<SocketAddr>().unwrap())
+        );
+        assert_eq!(
+            relay_peer_of(r#"{"sdp":"a=candidate:1 1 udp 1 203.0.113.9 5000 typ host"}"#),
+            None
+        );
+    }
+
+    #[test]
+    fn allocate_relay_registers_candidate_and_is_optional() {
+        // 没有服务器时，直连路径仍要能出 offer（relay 是「多一条路」，不是前提）。
+        let mut peer = Peer::new("127.0.0.1:0").unwrap();
+        assert!(peer.relayed_addr().is_none());
+        let offer = peer.create_offer().unwrap();
+        assert!(offer.contains("typ host"));
+
+        // 指向一个没人监听的端口：分配失败返回 Err，会话不受影响。
+        let dead = crate::turn::TurnServer::parse("turn:127.0.0.1:9?user=u&pass=p").unwrap();
+        let mut peer2 = Peer::new("127.0.0.1:0").unwrap();
+        assert!(peer2
+            .allocate_relay(dead, Duration::from_millis(120))
+            .is_err());
+        assert!(peer2.relayed_addr().is_none());
     }
 
     #[test]
