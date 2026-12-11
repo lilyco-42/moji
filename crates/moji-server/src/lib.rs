@@ -49,9 +49,12 @@ pub async fn serve(opts: Options) -> std::io::Result<()> {
         // warned 里混着 STUN 和 TURN 的坏条目，原文照印最省事——用户改的是配置，不是日志。
         eprintln!("[moji] swap 服务器地址用不了，已忽略：{raw}");
     }
-    let reader_app = reader_router(Arc::new(RwLock::new(reader_state))).layer(
-        axum::middleware::from_fn_with_state(Arc::clone(&state), guard),
-    );
+    let reader = Arc::new(RwLock::new(reader_state));
+    spawn_idle_driver(Arc::clone(&reader));
+    let reader_app = reader_router(reader).layer(axum::middleware::from_fn_with_state(
+        Arc::clone(&state),
+        guard,
+    ));
 
     let app = Router::new()
         .route("/api/boot", get(api_boot))
@@ -72,6 +75,33 @@ pub async fn serve(opts: Options) -> std::io::Result<()> {
         home.display()
     );
     axum::serve(listener, app).await
+}
+
+/// 空闲时接手驱动换页会话。
+///
+/// 换页的对端清理、中继续租、取页应答都写在 `pump_swap` 里，而它只由前端轮询
+/// `/api/swap/state` 触发。用户关掉页面后前端不再轮询，死对端就永远不会被清理，
+/// `max_peers` 被占满——用户第二天回来看到「房间满了」，房间里却没人。
+///
+/// 所以起一个低频心跳：**只有在前端明显没在轮询时**才动（判据在 `pump_if_idle`）。
+/// 频率取 5 秒：超时本身以分钟计，5 秒的粒度足够，也不至于空转。
+fn spawn_idle_driver(reader: Arc<RwLock<ReaderState>>) {
+    const TICK: std::time::Duration = std::time::Duration::from_secs(5);
+    /// 前端超过这么久没轮询，就当它不在了。
+    const IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(20);
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(TICK);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            // 先读锁试探：没有对端时连写锁都不去拿，正常空闲时零开销。
+            if reader.read().await.swap.is_empty() {
+                continue;
+            }
+            // 这里持写锁的时间 = 一次 `pump_swap`，和一次前端轮询等价，不会长期挡住请求。
+            reader.write().await.pump_if_idle(IDLE_AFTER);
+        }
+    });
 }
 
 /// 书架库目录：`MOJI_HOME` 优先（多实例测试各用各的），否则 `~/.config/moji`。

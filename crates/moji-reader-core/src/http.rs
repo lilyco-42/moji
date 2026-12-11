@@ -1081,6 +1081,25 @@ pub struct SwapRuntime {
     /// 多久没动静就把对端清掉（`swap.session_timeout_secs`）。
     /// 0 表示不清理——只在调试时用，正常路径永远不清会让房间被死会话占满。
     pub peer_timeout: std::time::Duration,
+    /// 后台驱动的「心跳」：最近一次有人在 pump（前端轮询）的时刻。
+    ///
+    /// 用来判断该不该由后台线程接手。用户关掉页面后前端就不轮询了，`pump_swap`
+    /// 也就再没人调——而对端超时清理恰好只写在 `pump_swap` 里，于是「没人用」
+    /// 反而成了「永远不清理」。超时本来就是为了这种情况设的。
+    pub last_pump: Option<std::time::Instant>,
+    /// 后台线程是否已经接手驱动（同一时刻只允许一个，`compare_exchange` 保证）。
+    ///
+    /// `Arc` 是必需的：`Default` 给的是 `false`，但要在 `Arc<Mutex<ReaderState>>`
+    /// 之外留一份句柄，后台线程才能在**不长期持锁**的情况下判断「该不该醒」。
+    pub driving: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(feature = "p2p")]
+impl SwapRuntime {
+    /// 一个对端都没有？（后台驱动据此零开销跳过）
+    pub fn is_empty(&self) -> bool {
+        self.peers.is_empty()
+    }
 }
 
 /// 收到的一页。
@@ -1143,7 +1162,34 @@ impl ReaderState {
     ///
     /// 把对端整体取出再放回（`std::mem::take`），避免「持有 `&mut self.swap.peers`
     /// 同时又要用 `self.shelf`」这种自相矛盾的借用。
+    /// 后台驱动的一次心跳：没人轮询时由服务层定时调用。
+    ///
+    /// 只在「确实有人需要」时才动：有对端、且前端已经超过 `idle_after` 没来轮询。
+    /// 返回是否真的驱动了一轮（测试与日志都用得上）。
+    ///
+    /// 为什么需要它：对端超时清理只写在 `pump_swap` 里，而 `pump_swap` 只由前端轮询
+    /// 触发。用户关掉页面 → 前端不轮询 → 死对端永远不被清理，`max_peers` 被占满，
+    /// 用户第二天回来看到「房间满了」而房间里没人。超时本来就是为了这种情况设的。
+    #[cfg(feature = "p2p")]
+    pub fn pump_if_idle(&mut self, idle_after: std::time::Duration) -> bool {
+        if self.swap.peers.is_empty() {
+            return false;
+        }
+        let idle = match self.swap.last_pump {
+            Some(t) => t.elapsed(),
+            // 从来没被轮询过（刚启动就挂了会话）：立刻接手
+            None => idle_after,
+        };
+        if idle < idle_after {
+            return false;
+        }
+        self.pump_swap();
+        true
+    }
+
     fn pump_swap(&mut self) {
+        // 记下「有人在用」：后台驱动据此判断该不该让位。
+        self.swap.last_pump = Some(std::time::Instant::now());
         let mut peers = std::mem::take(&mut self.swap.peers);
         // 本轮新到的取页请求：(对端 id, 书, 页)
         let mut wants: Vec<(String, String, u32)> = Vec::new();
@@ -3669,6 +3715,47 @@ mod tests {
         assert_eq!(state.reap_stale_peers(&mut peers), 0, "超时为 0 表示不清理");
         state.swap.peers = peers;
         assert_eq!(state.swap.peers.len(), 1);
+    }
+
+    /// 后台驱动只在「真该动」时动：没对端不醒、前端在轮询不抢、真空闲才接手。
+    ///
+    /// 这条测的是「关掉页面后死对端还会不会被清理」——以前不会，因为清理只写在
+    /// 前端轮询触发的 `pump_swap` 里。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn idle_driver_takes_over_only_when_nobody_polls() {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let mut state = ReaderState::open(
+            &cfg,
+            #[cfg(feature = "sqlite")]
+            {
+                Store::open(std::env::temp_dir().join("moji-idle-driver.db")).expect("打开库")
+            },
+        )
+        .expect("建状态");
+        let idle_after = std::time::Duration::from_secs(20);
+
+        // 一个对端都没有：连试都不试（正常空闲时零开销）
+        assert!(!state.pump_if_idle(idle_after), "没对端不该驱动");
+
+        let bind = state.swap_net.bind.clone();
+        state
+            .push_peer(crate::p2p::Peer::new(&bind).expect("对端"))
+            .expect("加对端");
+
+        // 前端刚刚轮询过：后台不该抢
+        state.swap.last_pump = Some(std::time::Instant::now());
+        assert!(!state.pump_if_idle(idle_after), "前端在轮询，不该抢");
+
+        // 前端很久没来了：接手
+        state.swap.last_pump = Some(
+            std::time::Instant::now()
+                .checked_sub(idle_after * 2)
+                .expect("时间回退"),
+        );
+        assert!(state.pump_if_idle(idle_after), "前端不在，该接手");
+        // 驱动完刷新了「最近一次 pump」，下一拍又回到「不抢」
+        assert!(!state.pump_if_idle(idle_after), "刚驱动过，别连着抢");
     }
 
     /// 每个对端一份组装器：两个对端各发半页时，页头不能串。
