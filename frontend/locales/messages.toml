@@ -1886,3 +1886,13 @@ en = "No bookmarks in this book"
 key = "moji.bookmarkGone"
 zh = "已取消第 {n} 页书签"
 en = "Removed bookmark at p.{n}"
+
+[[message]]
+key = "moji.modePaged"
+zh = "整页翻（点这里切连续滚动）"
+en = "Paged (click for continuous scroll)"
+
+[[message]]
+key = "moji.modeScroll"
+zh = "连续滚动（条漫模式，点这里切回整页）"
+en = "Continuous scroll (click for paged)"

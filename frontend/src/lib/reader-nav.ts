@@ -67,3 +67,38 @@ export function keyToTurn(key: string, dir: Dir): "prev" | "next" | null {
   if (dir === "rtl") return forward ? "prev" : "next";
   return forward ? "next" : "prev";
 }
+
+// ---------------------------------------------------------------- 滚动模式
+
+/** 阅读模式：整页翻（paged），还是上下连着滚（scroll，条漫）。 */
+export type Mode = "paged" | "scroll";
+
+export function modeOf(raw: unknown): Mode {
+  return raw === "scroll" ? "scroll" : "paged";
+}
+
+/**
+ * 滚动模式下「现在读到第几页」。
+ *
+ * 判据取**视口中线**落在哪一页的纵向区间里，而不是「哪页在屏幕最上面」——
+ * 翻到半页时最上面那页往往只剩一条边，按它算会稳定地慢半页。
+ * `tops` 是每页在滚动内容里的 offsetTop（升序），返回 1 基页码。
+ */
+export function pageAtCenter(tops: number[], scrollTop: number, viewportHeight: number): number {
+  if (tops.length === 0) return 1;
+  const center = scrollTop + viewportHeight / 2;
+  // 二分找最后一个 top <= center 的页；center 在首屏之上就是第 1 页
+  let lo = 0;
+  let hi = tops.length - 1;
+  let found = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (tops[mid] <= center) {
+      found = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found + 1;
+}

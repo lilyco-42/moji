@@ -13,6 +13,7 @@ import {
   FolderSearch,
   Layers,
   Pencil,
+  Rows3,
   HardDriveDownload,
   Plus,
   RefreshCw,
@@ -62,24 +63,29 @@ import {
 import {
   hitZone,
   keyToTurn,
+  modeOf,
   nextPage,
+  pageAtCenter,
   prevPage,
   spreadOf,
   type Dir,
+  type Mode,
 } from "@/lib/reader-nav";
 import { groupSeries } from "@/lib/series";
 import { arrangeBooks, type SortMode } from "@/lib/shelf-sort";
 import { cn } from "@/lib/utils";
 
-/** 每本书的显示偏好（双页/方向/适应方式），放 localStorage：换会话不用重设。 */
+/** 每本书的显示偏好（双页/方向/适应方式/阅读模式），放 localStorage：换会话不用重设。 */
 interface ViewPrefs {
   double: boolean;
   dir: Dir;
   fitWidth: boolean;
+  /** 整页翻，还是条漫那样上下滚 */
+  mode: Mode;
 }
 
 function readView(book: string): ViewPrefs {
-  const fallback: ViewPrefs = { double: false, dir: "ltr", fitWidth: false };
+  const fallback: ViewPrefs = { double: false, dir: "ltr", fitWidth: false, mode: "paged" };
   try {
     const raw = window.localStorage.getItem(`moji.view.${book}`);
     if (!raw) return fallback;
@@ -88,6 +94,7 @@ function readView(book: string): ViewPrefs {
       double: Boolean(v.double),
       dir: v.dir === "rtl" ? "rtl" : "ltr",
       fitWidth: Boolean(v.fitWidth),
+      mode: modeOf(v.mode),
     };
   } catch {
     // 隐私模式/禁存储：读不到就当默认，别让阅读器打不开
@@ -631,9 +638,14 @@ function Reader({
   const [double, setDouble] = React.useState(() => readView(book.id).double);
   const [dir, setDir] = React.useState<Dir>(() => readView(book.id).dir);
   const [fitWidth, setFitWidth] = React.useState(() => readView(book.id).fitWidth);
+  const [mode, setMode] = React.useState<Mode>(() => readView(book.id).mode);
   React.useEffect(() => {
-    writeView(book.id, { double, dir, fitWidth });
-  }, [book.id, double, dir, fitWidth]);
+    writeView(book.id, { double, dir, fitWidth, mode });
+  }, [book.id, double, dir, fitWidth, mode]);
+
+  // 滚动模式要拿到两个东西：滚动容器本身，和每页节点的 offsetTop
+  const scrollerRef = React.useRef<HTMLDivElement | null>(null);
+  const pageRefs = React.useRef<Array<HTMLImageElement | null>>([]);
   // 一页取不到（没源文件/解压失败）就回落成页码占位；换页再试一次。
   const [broken, setBroken] = React.useState(false);
   const [marks, setMarks] = React.useState<Bookmark[]>([]);
@@ -645,14 +657,53 @@ function Reader({
       if (clamped === page) return;
       setPage(clamped);
       setBroken(false);
+      if (mode === "scroll") {
+        pageRefs.current[clamped - 1]?.scrollIntoView({ block: "start", behavior: "auto" });
+      }
       saveProgress(book.id, clamped)
         .then(onProgress)
         .catch((err) => {
           toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
         });
     },
-    [book.id, book.pages, page, onProgress, t],
+    [book.id, book.pages, mode, page, onProgress, t],
   );
+
+  // 滚动模式：视口中线落在哪页就把进度记到哪页（350ms 防抖，滚一屏只写一次库）。
+  //
+  // 当前页与 timer 都走 ref，effect 只随 mode 绑定一次。如果依赖里放 `page`，
+  // setPage 会触发重渲染 → 清理函数 clearTimeout 掉刚设的定时器 → 进度永远写不进去。
+  const pageForScroll = React.useRef(page);
+  React.useEffect(() => {
+    pageForScroll.current = page;
+  }, [page]);
+  const scrollTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  React.useEffect(() => {
+    if (mode !== "scroll") return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    const onScroll = () => {
+      const tops = pageRefs.current.map((node) => node?.offsetTop ?? 0);
+      const next = pageAtCenter(tops, el.scrollTop, el.clientHeight);
+      if (next === pageForScroll.current) return;
+      pageForScroll.current = next;
+      setPage(next);
+      if (scrollTimer.current) clearTimeout(scrollTimer.current);
+      scrollTimer.current = setTimeout(() => {
+        saveProgress(book.id, next)
+          .then(onProgress)
+          .catch((err) => {
+            console.error("moji: 滚动进度没写进去", err);
+            toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+          });
+      }, 350);
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      if (scrollTimer.current) clearTimeout(scrollTimer.current);
+    };
+  }, [book.id, mode, onProgress, t]);
 
   // 书签随书加载；翻页不重拉（书签只在用户增删时变），省一次请求
   React.useEffect(() => {
@@ -761,10 +812,20 @@ function Reader({
           />
           <Button
             size="sm"
+            variant={mode === "scroll" ? "secondary" : "outline"}
+            onClick={() => setMode((m) => (m === "scroll" ? "paged" : "scroll"))}
+            title={mode === "scroll" ? t("moji.modeScroll") : t("moji.modePaged")}
+            aria-pressed={mode === "scroll"}
+          >
+            <Rows3 className="size-4" />
+          </Button>
+          <Button
+            size="sm"
             variant={double ? "secondary" : "outline"}
             onClick={() => setDouble((v) => !v)}
             title={t("moji.double")}
             aria-pressed={double}
+            disabled={mode === "scroll"}
           >
             <Columns2 className="size-4" />
           </Button>
@@ -794,6 +855,33 @@ function Reader({
       </div>
 
       <Card className="overflow-hidden">
+        {mode === "scroll" ? (
+          <div
+            ref={scrollerRef}
+            className="relative max-h-[75vh] overflow-y-auto bg-muted/40 p-2"
+          >
+            <div className="mx-auto flex w-full max-w-3xl flex-col items-center gap-0.5">
+              {Array.from({ length: book.pages }, (_, i) => i + 1).map((n) => (
+                <img
+                  key={n}
+                  ref={(node) => {
+                    pageRefs.current[n - 1] = node;
+                  }}
+                  src={pageUrl(book.id, n)}
+                  alt={t("moji.page", { n, total: book.pages })}
+                  loading="lazy"
+                  className={cn(
+                    "w-full object-contain",
+                    fitWidth ? "h-auto" : "max-h-[70vh]",
+                  )}
+                />
+              ))}
+            </div>
+            <span className="sticky bottom-1 float-right mr-1 rounded bg-background/85 px-2 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+              {page} / {book.pages}
+            </span>
+          </div>
+        ) : (
         <div className="relative flex min-h-[22rem] items-center justify-center bg-muted/40 p-2">
           {broken ? (
             // 没源文件 / 解压失败：明确回落成页码占位，别给用户一个空白框
@@ -834,6 +922,7 @@ function Reader({
             {page} / {book.pages}
           </span>
         </div>
+        )} 
         <CardContent className="flex items-center justify-between gap-2 py-2">
           <Button variant="outline" size="sm" onClick={() => goto(prevPage(page, book.pages, double))}
             disabled={page <= 1}>

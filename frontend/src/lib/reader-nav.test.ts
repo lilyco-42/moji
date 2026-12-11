@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
-import { hitZone, keyToTurn, nextPage, prevPage, spreadOf } from "@/lib/reader-nav";
+import {
+  hitZone,
+  keyToTurn,
+  modeOf,
+  nextPage,
+  pageAtCenter,
+  prevPage,
+  spreadOf,
+} from "@/lib/reader-nav";
 
 describe("spreadOf 单页", () => {
   test("ltr 放左边，rtl 放右边", () => {
@@ -82,5 +90,40 @@ describe("keyToTurn", () => {
 
   test("别的键不管", () => {
     expect(keyToTurn("Enter", "ltr")).toBeNull();
+  });
+});
+
+describe("pageAtCenter（滚动模式）", () => {
+  const tops = [0, 800, 1600, 2400];
+
+  test("视口中线落在第一页", () => {
+    expect(pageAtCenter(tops, 0, 700)).toBe(1);
+  });
+
+  test("翻到第二页的中段", () => {
+    expect(pageAtCenter(tops, 800, 700)).toBe(2);
+    expect(pageAtCenter(tops, 1200, 700)).toBe(2);
+  });
+
+  test("中线刚好压在下页顶上：算下一页（差一不能反着来）", () => {
+    // center = 1600+350 = 1950 → 第 3 页
+    expect(pageAtCenter(tops, 1600, 700)).toBe(3);
+  });
+
+  test("滚过头也只报到最后一页", () => {
+    expect(pageAtCenter(tops, 99999, 700)).toBe(4);
+  });
+
+  test("空列表兜底到第 1 页（首屏还没布局完）", () => {
+    expect(pageAtCenter([], 0, 700)).toBe(1);
+  });
+});
+
+describe("modeOf", () => {
+  test("只有 scroll 是滚动，其余一律 paged", () => {
+    expect(modeOf("scroll")).toBe("scroll");
+    expect(modeOf("paged")).toBe("paged");
+    expect(modeOf(undefined)).toBe("paged");
+    expect(modeOf(42)).toBe("paged");
   });
 });
