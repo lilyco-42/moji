@@ -18,3 +18,8 @@ serde_json = "1"
 [lib]
 name = "moji_server"
 path = "src/lib.rs"
+
+[dev-dependencies]
+# 测试要造 CBZ（改了扩展名的 zip）当夹具。与 moji-reader-core 用同一个 zip
+# 版本、同样的最小 feature 集，避免两处解压行为不一致。
+zip = { version = "2", default-features = false, features = ["deflate"] }
