@@ -1244,7 +1244,11 @@ impl ReaderState {
                     continue;
                 }
             };
-            if slot.peer.is_connected() {
+            // 只有**真收到东西**才算「活着」。早先是「驱动成功且仍连着」就刷新，
+            // 那等于连着的对端永远不会超时——可 ICE 连着的会话在对方拔网线之后
+            // 还能保持「连着」好几分钟（str0m 不会立刻发现），这段时间里它既不
+            // 发也不收，却一直占着名额。用「有没有事件」判才是真的「有没有动静」。
+            if !events.is_empty() {
                 slot.last_active = std::time::Instant::now();
             }
             // 中继租约到期是**静默失效**：服务器收回分配时不发任何通知，
@@ -1260,10 +1264,13 @@ impl ReaderState {
                     .log
                     .push(format!("[{peer_id}] 中继续租失败：{err}")),
             }
-            // 断线的对端不再应答任何东西，但留在列表里等它自己重连或超时清理
-            if slot.peer.is_connected() && !slot.connected {
-                slot.connected = true;
-            }
+            // 断线的对端不再应答任何东西，但留在列表里等它自己重连或超时清理。
+            //
+            // 这里**只认事件**，不再用 `peer.is_connected()` 把 `connected` 补成 true：
+            // str0m 的 ICE 状态在对方拔网线之后还能「连着」好几分钟（要靠超时探测
+            // 才会失败），而 `connected` 是超时清理的判据——把它设成 true 等于让死
+            // 对端永久免清理，正是 `session_timeout` 想解决的问题本身。
+            // `P2pEvent::Connected` 已经会在真正连上时置位。
             if before && !slot.peer.is_connected() {
                 slot.connected = false;
                 self.swap
@@ -1418,7 +1425,7 @@ impl ReaderState {
         let mut reaped: Vec<(String, Option<std::net::SocketAddr>)> = Vec::new();
         peers.retain_mut(|slot| {
             let idle = now.saturating_duration_since(slot.last_active);
-            if !should_reap(idle, self.swap.peer_timeout, slot.peer.is_connected()) {
+            if !should_reap(idle, self.swap.peer_timeout, slot.connected) {
                 return true;
             }
             // 释放中继**在丢弃之前**做：分配要一个 UDP 往返，得用对端自己的 socket。
@@ -2631,41 +2638,48 @@ mod tests {
         zw.finish().expect("finish");
     }
 
-    /// 端到端：两个**真实**实例（各自独立 socket、独立库目录）走完整条换页链路。
+    /// 两个真实实例 + 走完握手的会话。A 发起（没有书），B 被要页（有书）。
     ///
-    /// 之前的换页测试全是单测——握手、限速、配额、RELEASE、后台驱动都没在真实 socket 上
-    /// 跑过一次。这条把两端都起起来：A 出 offer、B 吃下换出 answer、A 吃下 answer，
-    /// 然后 A 要一页，B 把字节发回来，A 落盘。
-    ///
-    /// 两端各绑一个固定回环端口：默认的 `127.0.0.1:0` 是给「单实例跑真机」用的，
-    /// 两个实例同时存在时必须有确定地址，否则谁也不知道对方在哪。
+    /// 抽出来是因为「握手」本身已经在 `two_instances_complete_a_real_handshake_and_swap_a_page`
+    /// 里验证过了；后面的测试要验的是**握手之后**的事（限速排队、清理），再抄一遍
+    /// 30 行 SDP 往返只会让它们更难读，也让协议一改就要改三处。
     #[cfg(feature = "p2p")]
     #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn two_instances_complete_a_real_handshake_and_swap_a_page() {
-        fn net(bind: &str) -> crate::SwapNet {
-            crate::SwapNet {
-                bind: bind.to_string(),
-                stun: Vec::new(),
-                turn: Vec::new(),
-                warned: Vec::new(),
-            }
-        }
+    struct Session {
+        app_a: Router,
+        app_b: Router,
+        st_a: Arc<RwLock<ReaderState>>,
+        st_b: Arc<RwLock<ReaderState>>,
+        book: String,
+    }
 
-        // 两个实例：A 是发起方（没有书），B 是被要页的一方（有书）
-        let home_a = tmp_home("e2e-a");
-        let home_b = tmp_home("e2e-b");
+    #[cfg(feature = "p2p")]
+    #[cfg(feature = "sqlite")]
+    fn swap_net(bind: &str) -> crate::SwapNet {
+        crate::SwapNet {
+            bind: bind.to_string(),
+            stun: Vec::new(),
+            turn: Vec::new(),
+            warned: Vec::new(),
+        }
+    }
+
+    /// 起两个实例并握手到通道打开。
+    #[cfg(feature = "p2p")]
+    #[cfg(feature = "sqlite")]
+    async fn connected_session(tag: &str, port_a: u16, port_b: u16) -> Session {
+        let home_a = tmp_home(&format!("{tag}-a"));
+        let home_b = tmp_home(&format!("{tag}-b"));
         let cbz = cbz_fixture(&home_b);
         let st_a = Arc::new(RwLock::new(
-            state_with_store(&home_a).with_swap_net(net("127.0.0.1:47311")),
+            state_with_store(&home_a).with_swap_net(swap_net(&format!("127.0.0.1:{port_a}"))),
         ));
         let st_b = Arc::new(RwLock::new(
-            state_with_store(&home_b).with_swap_net(net("127.0.0.1:47312")),
+            state_with_store(&home_b).with_swap_net(swap_net(&format!("127.0.0.1:{port_b}"))),
         ));
         let app_a = router(Arc::clone(&st_a));
         let app_b = router(Arc::clone(&st_b));
 
-        // B 先导入书
         let (s, body) = call(
             &app_b,
             json_req(
@@ -2681,7 +2695,6 @@ mod tests {
             .expect("id")
             .to_string();
 
-        // A: offer
         let (s, offer) = call(&app_a, json_req("POST", "/api/reader/swap/offer", "{}")).await;
         assert_eq!(s, StatusCode::OK, "offer 失败：{offer}");
         let offer_sdp = serde_json::from_str::<serde_json::Value>(&offer).expect("json")["sdp"]
@@ -2689,7 +2702,6 @@ mod tests {
             .expect("sdp")
             .to_string();
 
-        // B: answer
         let (s, answer) = call(
             &app_b,
             json_req(
@@ -2705,7 +2717,6 @@ mod tests {
             .expect("sdp")
             .to_string();
 
-        // A: finish
         let (s, _) = call(
             &app_a,
             json_req(
@@ -2717,18 +2728,10 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK);
 
-        // 两边一起 pump，直到 DTLS/SCTP 都握上（回环上通常几个来回就够）
-        let mut connected = false;
+        // 两边一起 pump，直到 SCTP 通道打开（`connected` 只代表 ICE/DTLS 通了）
+        let mut open = false;
         for _ in 0..40 {
-            for app in [&app_a, &app_b] {
-                let _ = call(
-                    app,
-                    Request::get("/api/reader/swap/state")
-                        .body(Body::empty())
-                        .expect("req"),
-                )
-                .await;
-            }
+            pump_both(&app_a, &app_b).await;
             let (_, body) = call(
                 &app_a,
                 Request::get("/api/reader/swap/state")
@@ -2736,20 +2739,62 @@ mod tests {
                     .expect("req"),
             )
             .await;
-            // 等的是**通道**而不是 `connected`：`Connected` 只代表 ICE/DTLS 通了，
-            // SCTP 数据通道还要再握一次；通道没开时发任何消息都是「通道已关闭」。
             if body.contains("\"channel\":true") {
-                connected = true;
+                open = true;
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         assert!(
-            connected,
+            open,
             "通道没打开：A={} B={}",
             dump_swap_log(&st_a).await,
             dump_swap_log(&st_b).await
         );
+
+        Session {
+            app_a,
+            app_b,
+            st_a,
+            st_b,
+            book,
+        }
+    }
+
+    /// 两边各 pump 一轮。
+    #[cfg(feature = "p2p")]
+    #[cfg(feature = "sqlite")]
+    async fn pump_both(a: &Router, b: &Router) {
+        for app in [a, b] {
+            let _ = call(
+                app,
+                Request::get("/api/reader/swap/state")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await;
+        }
+    }
+
+    /// 端到端：两个**真实**实例（各自独立 socket、独立库目录）走完整条换页链路。
+    ///
+    /// 之前的换页测试全是单测——握手、限速、配额、RELEASE、后台驱动都没在真实 socket 上
+    /// 跑过一次。这条把两端都起起来：A 出 offer、B 吃下换出 answer、A 吃下 answer，
+    /// 然后 A 要一页，B 把字节发回来，A 落盘。
+    ///
+    /// 两端各绑一个固定回环端口：默认的 `127.0.0.1:0` 是给「单实例跑真机」用的，
+    /// 两个实例同时存在时必须有确定地址，否则谁也不知道对方在哪。
+    #[cfg(feature = "p2p")]
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn two_instances_complete_a_real_handshake_and_swap_a_page() {
+        let Session {
+            app_a,
+            app_b,
+            st_a,
+            st_b,
+            book,
+        } = connected_session("e2e", 47311, 47312).await;
 
         // A 向 B 要第 2 页
         let (s, want_body) = call(
@@ -2771,15 +2816,7 @@ mod tests {
         // 反复 pump 两边，等 A 收到页
         let mut got = false;
         for _ in 0..60 {
-            for app in [&app_a, &app_b] {
-                let _ = call(
-                    app,
-                    Request::get("/api/reader/swap/state")
-                        .body(Body::empty())
-                        .expect("req"),
-                )
-                .await;
-            }
+            pump_both(&app_a, &app_b).await;
             // 看的是 A 的**收件箱**（`inbox` 里记着 book/page/mime/bytes/from），
             // 不是整段 JSON 里有没有 "P002.png"——页名是 A 落盘时按 mime 起的，
             // 对端根本不知道这个字符串，用它在 A 的状态里找永远找不到。
@@ -2807,6 +2844,156 @@ mod tests {
         assert!(hit.is_some(), "页没落盘：{}", dump_swap_log(&st_a).await);
         let bytes = std::fs::read(hit.expect("路径")).expect("读缓存");
         assert_eq!(bytes, b"P002.png", "字节要和源页一致");
+    }
+
+    /// 端到端：限速挡下的取页请求要**排队**，不能报 Miss。
+    ///
+    /// 报 Miss 等于告诉对端「这页永远取不到」，对端会去别处找或放弃；而实际只是
+    /// 这一秒的字节额度用完了。这条在真 socket 上验证「推迟」而不是「拒绝」。
+    #[cfg(feature = "p2p")]
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn throttled_want_is_deferred_not_missed() {
+        let Session {
+            app_a,
+            app_b,
+            st_a,
+            st_b,
+            book,
+        } = connected_session("throttle", 47321, 47322).await;
+
+        // B 的发送额度调成「一页都发不出」：`RateLimiter` 是整页准入，
+        // 额度小于一页时**任何**页都过不去，一定进 deferred。
+        //
+        // 直接设 `rate` 而不是改 `max_bitrate_bps`：后者要等下一次
+        // `apply_swap_policy` 才会同步到 `rate` 上，而那条路径在 `swap/offer`
+        // 和 `swap/answer` 开头——握手已经走完了，改了也不会生效。
+        // 额度要**大于这一页**才有意义：`try_take` 特意让「单页大于整秒额度」照发
+        // （否则 2 MB 的页配 1 MB/s 会永远发不出去）。第 2 页是 8 字节，额度给 10
+        // 字节/秒时它放得进去；再要一页（第 3 页也是 8 字节）就超了。
+        st_b.write().await.swap.rate.set_limit(10);
+        // 先要第 2 页：8 字节，额度 10 放行
+        let _ = call(
+            &app_a,
+            json_req(
+                "POST",
+                "/api/reader/swap/want",
+                &serde_json::json!({ "book": book, "page": 2 }).to_string(),
+            ),
+        )
+        .await;
+        let mut p2 = false;
+        for _ in 0..40 {
+            pump_both(&app_a, &app_b).await;
+            let a = st_a.read().await;
+            p2 = a.swap.inbox.iter().any(|it| it.page == 2);
+            drop(a);
+            if p2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            p2,
+            "第 2 页没到（额度内应该发得出去）：A={} B={}",
+            dump_swap_log(&st_a).await,
+            dump_swap_log(&st_b).await
+        );
+        // 再要第 3 页：窗口内只剩 2 字节，8 字节的页过不去
+        let _ = call(
+            &app_a,
+            json_req(
+                "POST",
+                "/api/reader/swap/want",
+                &serde_json::json!({ "book": book, "page": 3 }).to_string(),
+            ),
+        )
+        .await;
+
+        let mut deferred = 0;
+        for _ in 0..40 {
+            pump_both(&app_a, &app_b).await;
+            let b = st_b.read().await;
+            deferred = b.swap.deferred.len();
+            if deferred > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let b = st_b.read().await;
+        assert!(
+            deferred > 0,
+            "限速没生效，请求没进队列：B={}",
+            dump_swap_log(&st_b).await
+        );
+        assert!(
+            b.swap.deferred.iter().any(|(_, _, p)| *p == 3),
+            "第 3 页不在队列里：{:?}",
+            b.swap.deferred
+        );
+        assert!(b.swap.throttled > 0, "没记限速次数");
+        // 关键：A 那边不该收到 Miss
+        let a = st_a.read().await;
+        assert!(
+            !a.swap
+                .log
+                .iter()
+                .any(|l| l.contains("Miss") || l.contains("取不到")),
+            "限速被当成了缺页：A={}",
+            dump_swap_log(&st_a).await
+        );
+        assert!(
+            a.swap.inbox.iter().all(|it| it.page != 3),
+            "第 3 页被限速挡住了，不该已经发出去"
+        );
+    }
+
+    /// 端到端：对端超时要真的清掉，并把中继配额还回去。
+    #[cfg(feature = "p2p")]
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn idle_peer_is_reaped_and_its_relay_slot_freed() {
+        let Session { app_b, st_b, .. } = connected_session("reap", 47331, 47332).await;
+
+        // 先把超时调到 1 秒（默认为 0 = 不清理），再手动占一笔配额：
+        // 真实 TURN 分配要服务器，这里验的是「清掉对端时会不会还配额」这笔账。
+        {
+            let mut g = st_b.write().await;
+            g.swap.peer_timeout = std::time::Duration::from_secs(1);
+            g.swap.quota.set_limit(1);
+            let id = g.swap.peers[0].id.clone();
+            assert!(g.swap.quota.acquire(&id), "空配额表该能占到");
+            assert_eq!(g.swap.quota.used(), 1);
+        }
+
+        // 把对端的活动时间推到很久以前。不能靠「干等 1.2 秒」：`should_reap` 要求
+        // `!connected`，而 ICE 连着的对端每轮 `drive()` 都会刷新 `last_active`，
+        // 干等只会让它一直是「活的」——连着就是活着，这是有意的（断线重连的
+        // 对端要靠 `connected` 判，不能因为一段时间没业务就清掉）。
+        // 真实场景里死对端是**连接也断了**的，这里直接把状态摆成那样。
+        {
+            let mut g = st_b.write().await;
+            g.swap.peers[0].last_active =
+                std::time::Instant::now() - std::time::Duration::from_secs(5);
+            g.swap.peers[0].connected = false;
+        }
+        // B 端超时清理只在它自己被 pump 时发生——这正是「没人轮询就永远不清」的老问题，
+        // 服务层的后台驱动负责补上；这里直接驱动一次 B 来验证清理逻辑本身。
+        let _ = call(
+            &app_b,
+            Request::get("/api/reader/swap/state")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+
+        let g = st_b.read().await;
+        assert!(
+            g.swap.peers.is_empty(),
+            "超时的对端没被清掉：{}",
+            dump_swap_log(&st_b).await
+        );
+        assert_eq!(g.swap.quota.used(), 0, "对端清掉了，配额要一起还");
     }
 
     #[cfg(feature = "p2p")]
