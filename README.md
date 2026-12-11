@@ -5,7 +5,7 @@
 ```
 crates/
   kuake-protocol/   深链协议（kuake://）与 C ABI：桌面/Android/iOS/鸿蒙四个宿主共用
-  moji-reader-core/ 阅读器内核：书架 · 进度 · CBZ · 缓存淘汰 · OPDS · P2P(WebRTC) · STUN/TURN
+  moji-reader-core/ 阅读器内核：书架 · 进度 · CBZ/CBR · 缓存淘汰 · OPDS · P2P(WebRTC) · STUN/TURN
   moji-server/      本机服务：axum 挂内核路由 + 喂前端静态文件 + 回环令牌闸
 apps/electron/      Electron 壳（Windows / Linux / macOS）
 android/            Android 壳：JNI + 系统 WebView

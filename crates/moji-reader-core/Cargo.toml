@@ -29,12 +29,16 @@ str0m = { version = "0.26", default-features = false, features = ["rust-crypto"]
 md-5 = { version = "0.10", optional = true }
 sha1 = { version = "0.10", optional = true }
 hmac = { version = "0.12", optional = true }
+# CBR = 改了扩展名的 RAR。纯 Rust 移植 libarchive 的读端，不带 C 依赖、不开 unsafe，
+# 移动端静态库也能编（RAR 1.5–5，含 PPMd；加密包只识别不解密）。
+rar-reader = { version = "0.1.0", optional = true }
 
 [features]
 default = []
 http = ["library", "dep:axum", "dep:tokio", "dep:serde_json"]
 # CBZ（zip 容器里的图片序列）：纯 Rust 解压，三端都不需要系统 unzip。
-library = ["dep:zip"]
+# `dep:rar-reader` 一起带上：CBZ 与 CBR 是同一层的事，分开开关只会让人配错。
+library = ["dep:zip", "dep:rar-reader"]
 # SQLite 落盘（WAL）。bundled 编自带 SQLite，三端都不需要系统装 sqlite3 / NDK 配置。
 sqlite = ["dep:rusqlite", "dep:serde_json"]
 # P2P 直连（WebRTC DataChannel），信令仍走本机 HTTP / kuake:// 深链

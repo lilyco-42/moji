@@ -1,4 +1,4 @@
-//! CBZ 书架源：把 zip 容器里的图片序列当成页。
+//! 书架源：把漫画容器（CBZ = zip，CBR = RAR）里的图片序列当成页。
 //!
 //! 只做三件事——列页、取页字节、按文件名自然序排。**不做解码**：这里是阅读器的
 //! 数据层，解码交给前端 `<img>`（浏览器自带 jpeg/png/webp），后端只负责把字节
@@ -19,6 +19,58 @@ pub struct PageRef {
     pub name: String,
     pub index: u32,
     pub size: u64,
+}
+
+/// 容器格式。由扩展名决定，但 `scan` 会按文件头兜底（改名过的包很常见）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Container {
+    Zip,
+    Rar,
+}
+
+/// 扩展名 → 容器。认不出返回 `None`（调用方再去看文件头）。
+fn container_of(path: &Path) -> Option<Container> {
+    match ext_of(&path.to_string_lossy()).as_deref() {
+        Some("cbz") | Some("zip") => Some(Container::Zip),
+        Some("cbr") | Some("rar") => Some(Container::Rar),
+        _ => None,
+    }
+}
+
+/// 文件头 → 容器。扩展名撒谎（`.cbz` 里其实是 RAR）时靠这个纠正。
+///
+/// RAR 有两种头：RAR 1.5–4.x 是 `Rar!\x1a\x07\x00`，RAR 5 是 `Rar!\x1a\x07\x01\x00`，
+/// 都以 `Rar!` 开头，所以只比前 4 字节。zip 认 `PK\x03\x04`（以及空包 `PK\x05\x06`）。
+fn sniff(path: &Path) -> Option<Container> {
+    let mut head = [0u8; 6];
+    let mut file = File::open(path).ok()?;
+    let n = file.read(&mut head).ok()?;
+    if n >= 4 && &head[..4] == b"Rar!" {
+        return Some(Container::Rar);
+    }
+    if n >= 4 && &head[..2] == b"PK" {
+        return Some(Container::Zip);
+    }
+    None
+}
+
+/// 决定用什么容器读：扩展名优先，撒谎就按文件头纠正。
+pub fn container(path: &Path) -> Result<Container, ReaderError> {
+    if let Some(c) = container_of(path) {
+        // 扩展名说了算，但如果文件头明确是另一种格式，按文件头走——
+        // 用户把 .cbr 改成 .cbz（或反过来）是常事，报「不是有效的 zip」很没用。
+        match (c, sniff(path)) {
+            (Container::Zip, Some(Container::Rar)) => return Ok(Container::Rar),
+            (Container::Rar, Some(Container::Zip)) => return Ok(Container::Zip),
+            _ => return Ok(c),
+        }
+    }
+    sniff(path).ok_or_else(|| {
+        ReaderError::Config(format!(
+            "认不出容器格式：{}（只认 cbz/zip/cbr/rar）",
+            path.display()
+        ))
+    })
 }
 
 /// 认得的图片扩展名。CBZ 里混进 `.nfo` / `.txt` 很常见，别把它们算成页。
@@ -91,8 +143,17 @@ pub fn natural_key(name: &str) -> (Vec<(u8, u64, String)>, String) {
     (parts, name.to_string())
 }
 
-/// 打开一个 zip，列出所有图片页（自然序）。
+/// 列出一本书的所有图片页（自然序）。按容器格式分发到 zip / rar。
 pub fn scan(path: &Path) -> Result<Vec<PageRef>, ReaderError> {
+    let refs = match container(path)? {
+        Container::Zip => scan_zip(path)?,
+        Container::Rar => scan_rar(path)?,
+    };
+    sort_pages(refs, path)
+}
+
+/// 打开一个 zip，列出所有图片页（自然序）。
+fn scan_zip(path: &Path) -> Result<Vec<PageRef>, ReaderError> {
     let file =
         File::open(path).map_err(|e| ReaderError::Io(format!("打不开 {}：{e}", path.display())))?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file))
@@ -112,14 +173,38 @@ pub fn scan(path: &Path) -> Result<Vec<PageRef>, ReaderError> {
         }
     }
 
-    let mut refs: Vec<PageRef> = names
+    Ok(names
         .into_iter()
         .map(|(name, size)| PageRef {
             name,
             index: 0,
             size,
         })
-        .collect();
+        .collect())
+}
+
+/// 打开一个 RAR（`.cbr`），列出所有图片页。
+///
+/// `rar-reader` 是 libarchive RAR 读端的纯 Rust 移植：不引 C、不开 unsafe，
+/// 移动端静态库也能编。加密包它只识别不解密——这里把错误原样带上去，
+/// 让用户知道该找无密码的包，而不是看到一个「解压失败」。
+fn scan_rar(path: &Path) -> Result<Vec<PageRef>, ReaderError> {
+    let archive = rar_reader::Archive::open_path(path, rar_reader::Limits::default())
+        .map_err(|e| ReaderError::Io(format!("不是有效的 RAR：{e}")))?;
+    Ok(archive
+        .entries()
+        .iter()
+        .filter(|e| e.is_file() && is_image(&e.name))
+        .map(|e| PageRef {
+            name: e.name.clone(),
+            index: 0,
+            size: e.size,
+        })
+        .collect())
+}
+
+/// 自然序排序 + 编号，并拒绝没有图片的容器。
+fn sort_pages(mut refs: Vec<PageRef>, path: &Path) -> Result<Vec<PageRef>, ReaderError> {
     refs.sort_by_key(|p| natural_key(&p.name));
     for (i, p) in refs.iter_mut().enumerate() {
         p.index = i as u32;
@@ -142,18 +227,39 @@ pub fn read_page(path: &Path, index: u32) -> Result<(Vec<u8>, &'static str), Rea
         .find(|p| p.index == index)
         .ok_or_else(|| ReaderError::Range(format!("页 {index} 不存在（共 {} 页）", pages.len())))?;
 
+    let bytes = match container(path)? {
+        Container::Zip => read_page_zip(path, &page.name)?,
+        Container::Rar => read_page_rar(path, &page.name)?,
+    };
+    Ok((bytes, mime_of(&page.name)))
+}
+
+fn read_page_zip(path: &Path, name: &str) -> Result<Vec<u8>, ReaderError> {
     let file =
         File::open(path).map_err(|e| ReaderError::Io(format!("打不开 {}：{e}", path.display())))?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file))
         .map_err(|e| ReaderError::Io(format!("不是有效的 zip：{e}")))?;
     let mut entry = zip
-        .by_name(&page.name)
-        .map_err(|e| ReaderError::Io(format!("读 {} 失败：{e}", page.name)))?;
+        .by_name(name)
+        .map_err(|e| ReaderError::Io(format!("读 {name} 失败：{e}")))?;
     let mut buf = Vec::with_capacity(entry.size() as usize);
     entry
         .read_to_end(&mut buf)
-        .map_err(|e| ReaderError::Io(format!("解压 {} 失败：{e}", page.name)))?;
-    Ok((buf, mime_of(&page.name)))
+        .map_err(|e| ReaderError::Io(format!("解压 {name} 失败：{e}")))?;
+    Ok(buf)
+}
+
+fn read_page_rar(path: &Path, name: &str) -> Result<Vec<u8>, ReaderError> {
+    let mut archive = rar_reader::Archive::open_path(path, rar_reader::Limits::default())
+        .map_err(|e| ReaderError::Io(format!("不是有效的 RAR：{e}")))?;
+    let index = archive
+        .entries()
+        .iter()
+        .position(|e| e.name == name)
+        .ok_or_else(|| ReaderError::Io(format!("RAR 里没有 {name}")))?;
+    archive
+        .extract_to_vec(index)
+        .map_err(|e| ReaderError::Io(format!("解压 {name} 失败：{e}")))
 }
 
 /// 由文件名推书的 id 与标题。
@@ -215,16 +321,13 @@ pub const SCAN_DEFAULT_DEPTH: u32 = 4;
 pub const SCAN_DEFAULT_LIMIT: usize = 500;
 
 fn is_archive(path: &Path) -> bool {
-    matches!(
-        ext_of(&path.to_string_lossy()).as_deref(),
-        Some("cbz") | Some("zip")
-    )
+    container_of(path).is_some()
 }
 
 /// 递归扫一个目录，列出**现在就能导入**的漫画包（按书名自然序）。
 ///
 /// 跳过：隐藏目录（`.` 开头）、macOS 的 `__MACOSX`、以及打不开/没有图片的 zip。
-/// 只认 `.cbz`/`.zip` —— `.cbr` 需要 RAR 解码，现在没有，列出来只会让用户点一次失望。
+/// 认 `.cbz`/`.zip`/`.cbr`/`.rar`；打不开或没有图片的包照样跳过（列出来只会让人点一次失望）。
 pub fn scan_dir(dir: &Path, depth: u32, limit: usize) -> Result<Vec<FoundFile>, ReaderError> {
     if !dir.is_dir() {
         return Err(ReaderError::Config(format!("不是目录：{}", dir.display())));
@@ -323,6 +426,71 @@ mod tests {
     use super::*;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
+
+    /// 标准 CRC32（RAR 的 FILE_CRC 与 HEAD_CRC 都用它，头里取低 16 位）。
+    fn crc32(raw: &[u8]) -> u32 {
+        let mut table = [0u32; 256];
+        for (i, slot) in table.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+            *slot = c;
+        }
+        let mut crc = 0xFFFF_FFFFu32;
+        for b in raw {
+            crc = table[((crc ^ u32::from(*b)) & 0xFF) as usize] ^ (crc >> 8);
+        }
+        crc ^ 0xFFFF_FFFF
+    }
+
+    /// 手工拼一个 RAR 4（stored）包：环境里没有 rar 写入器（7z 不支持 -tRAR），
+    /// 但读端要测，所以按 RAR 1.5 格式自己写头。`unrar t` 能验通。
+    ///
+    /// 头结构：`HEAD_CRC(2) HEAD_TYPE(1) HEAD_FLAGS(2) HEAD_SIZE(2) ...`，
+    /// 文件头之后紧跟原始字节（method = 0x30 表示 stored）。
+    fn make_cbr(dir: &Path, name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        fn header(htype: u8, flags: u16, body: &[u8]) -> Vec<u8> {
+            let size = (7 + body.len()) as u16;
+            let mut raw = vec![htype];
+            raw.extend_from_slice(&flags.to_le_bytes());
+            raw.extend_from_slice(&size.to_le_bytes());
+            raw.extend_from_slice(body);
+            let mut out = (crc32(&raw) as u16).to_le_bytes().to_vec();
+            out.extend_from_slice(&raw);
+            out
+        }
+
+        std::fs::create_dir_all(dir).expect("mkdir");
+        let path = dir.join(name);
+        let mut out: Vec<u8> = b"Rar!\x1a\x07\x00".to_vec();
+        // 主头：6 字节保留 + 两个 16 位（保留、保留）
+        out.extend_from_slice(&header(0x73, 0, &[0u8; 10]));
+        for (fname, data) in files {
+            let nb = fname.as_bytes();
+            let mut body = Vec::new();
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes()); // PACK_SIZE
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes()); // UNP_SIZE
+            body.push(0); // HOST_OS
+            body.extend_from_slice(&crc32(data).to_le_bytes()); // FILE_CRC
+            body.extend_from_slice(&0u32.to_le_bytes()); // FTIME
+            body.push(0x20); // UNP_VER
+            body.push(0x30); // METHOD = stored
+            body.extend_from_slice(&(nb.len() as u16).to_le_bytes()); // NAME_SIZE
+            body.extend_from_slice(&0u32.to_le_bytes()); // ATTR
+            body.extend_from_slice(nb);
+            out.extend_from_slice(&header(0x74, 0, &body));
+            out.extend_from_slice(data);
+        }
+        // 结束头
+        out.extend_from_slice(&header(0x7b, 0x4000, &[]));
+        std::fs::write(&path, out).expect("write cbr");
+        path
+    }
 
     fn tmp_dir(tag: &str) -> PathBuf {
         let base = std::env::var("CARGO_TARGET_TMPDIR")
@@ -478,5 +646,67 @@ mod tests {
     fn cache_path_is_book_scoped_and_zero_padded() {
         let p = page_cache_path(Path::new("/home/u/moji"), "onepiece", 42, "jpg");
         assert_eq!(p, Path::new("/home/u/moji/pages/onepiece/000042.jpg"));
+    }
+    #[test]
+    fn cbr_lists_pages_in_natural_order_and_reads_bytes() {
+        let dir = tmp_dir("cbr");
+        let cbr = make_cbr(
+            &dir,
+            "onepiece.cbr",
+            &[
+                ("Comic/001.jpg", b"JPEGDATA-1"),
+                ("Comic/10.jpg", b"JPEGDATA-10"),
+                ("Comic/002.png", b"PNGDATA-2"),
+                ("Comic/readme.txt", b"note"),
+            ],
+        );
+
+        // 自然序：001 < 002 < 10；.txt 不算页
+        let pages = scan(&cbr).expect("scan cbr");
+        let names: Vec<&str> = pages.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["Comic/001.jpg", "Comic/002.png", "Comic/10.jpg"],
+            "要按文件名自然序排，不是条目顺序"
+        );
+
+        let (bytes, mime) = read_page(&cbr, 0).expect("page 0");
+        assert_eq!(bytes, b"JPEGDATA-1");
+        assert_eq!(mime, "image/jpeg");
+        let (bytes, mime) = read_page(&cbr, 2).expect("page 2");
+        assert_eq!(bytes, b"JPEGDATA-10");
+        assert_eq!(mime, "image/jpeg");
+        assert!(read_page(&cbr, 9).is_err(), "越界要报错");
+    }
+
+    #[test]
+    fn container_is_decided_by_content_when_extension_lies() {
+        let dir = tmp_dir("sniff");
+        // 扩展名 .cbz，内容其实是 RAR：按文件头纠正，不该报「不是有效的 zip」
+        let disguised = make_cbr(&dir, "lying.cbz", &[("001.jpg", b"JPEGDATA")]);
+        assert_eq!(container(&disguised), Ok(Container::Rar));
+        assert_eq!(scan(&disguised).expect("scan").len(), 1);
+
+        // 反过来也一样
+        let zip_disguised = make_cbz_named(&dir, "lying.cbr", &[("001.jpg", b"JPEGDATA")]);
+        assert_eq!(container(&zip_disguised), Ok(Container::Zip));
+
+        // 两边都对不上：报错而不是 panic
+        let junk = dir.join("junk.cbz");
+        std::fs::write(&junk, b"not an archive").expect("write");
+        assert!(scan(&junk).is_err());
+    }
+
+    #[test]
+    fn scan_dir_lists_cbr_alongside_cbz() {
+        let dir = tmp_dir("scan-cbr");
+        make_cbz_named(&dir, "a.cbz", &[("001.jpg", b"A")]);
+        make_cbr(&dir, "b.cbr", &[("001.jpg", b"B")]);
+        // 打不开的 CBR 要被跳过，不能把半成品塞进列表
+        std::fs::write(dir.join("broken.cbr"), b"Rar!\x1a\x07\x00garbage").expect("write");
+
+        let found = scan_dir(&dir, 2, 50).expect("scan_dir");
+        let titles: Vec<&str> = found.iter().map(|f| f.title.as_str()).collect();
+        assert_eq!(titles, vec!["a", "b"], "坏包要跳过，cbr 要和 cbz 一起列出");
     }
 }

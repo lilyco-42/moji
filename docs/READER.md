@@ -72,9 +72,9 @@ Idle ──Answer(Peer)─► Answering ──IceDone─► Connecting
 | 阅读器前端（翻页 / 双页 / 右翻 / 适应方式 / 点击分区） | ✅ `reader-nav.ts` 14 条前端测试 |
 | 系列分组（按书名推导卷号与系列名） | ✅ `series.ts` 16 条前端测试，组头显示「读到第几卷第几页」 |
 | str0m 数据通道（P2P 换页） | ✅ 真 ICE/DTLS 握手，页字节走 DataChannel |
-| STUN 打洞 | ✅ 反射地址作为 srflx 候选；TURN 未接进 `Peer` |
+| STUN 打洞 / TURN 中继 | ✅ srflx 候选 + 中继候选（`swap.turn_servers`），对称 NAT 下也能换页 |
 | Android JNI 薄壳 + WebView | ✅ 模拟器上跑通导入与翻页（APK 可装） |
-| CBR（RAR） | ⬜ 需要 `unrar` 绑定；扫描时**不列出**，避免点进去才发现不支持 |
+| CBR（RAR） | ✅ 纯 Rust `rar-reader`（libarchive 移植，无 C 依赖）；扩展名撒谎时按文件头纠正 |
 
 ## 未做但已经想清楚的两点
 
@@ -287,8 +287,8 @@ POST 无令牌: 401       ← 安全门生效
    那不是漫画包；多读一次 zip 中心目录（不解压图片）换「所见即所得」，值。
 2. **改名而不是「删了重导」**。卷号写错是常事，重导会丢掉阅读进度与已缓存页；
    `PATCH` 只动 `title`，id 不变，顺带按新名字重新分组——修一个卷号不该付出读过的代价。
-3. **`.cbr` 不列出来**。它要 RAR 解码，现在没有实现；列出来只会让人点一次失望。
-   什么时候接了 `unrar`，什么时候再进列表——而不是先列出来再报错。
+3. **打不开的包不列出来**。这条规则没变，但 `.cbr` 现在能读了，所以它和 `.cbz` 一起进列表；
+   解不开的（加密 RAR、坏包）仍然在扫描阶段就跳过，而不是先列出来再报错。
 
 前端对应 `frontend/src/components/views/moji-view.tsx` 的 `ScanPanel`：输入目录 → 扫描 →
 勾选（**已在书架的默认不勾**，避免手滑重复导）→ 导入 → 自动重扫，刚导的那些变成「已在书架」。
@@ -334,6 +334,27 @@ Electron 冒烟 → {"hasBridge":true,"reader":{"ok":true,"books":1,"progress":1
 真页接通后前端也简化了：`<img src="/api/reader/page?book=..&page=..">`，解码交给浏览器；
 `onError` 才回落成页码占位（没源文件的书仍然可读、可记进度）。预取从「写占位字节」改成
 **真的 GET 每一页**——服务端解压一次就把真字节记进账本，比模拟更省事也更诚实。
+
+## CBR（RAR）怎么读
+
+`.cbr` 就是改了扩展名的 RAR。之前扫描直接跳过，因为「列出来只会让人点一次失望」。
+现在接了 [`rar-reader`](https://crates.io/crates/rar-reader)：libarchive RAR 读端的
+**纯 Rust 移植**，`#![forbid(unsafe_code)]`、不带 C 依赖，所以 Android 静态库也能编。
+覆盖 RAR 1.5–4.x 与 RAR 5（stored / LZSS / PPMd / 常用 filter），多卷和自解压包也能认。
+
+三条实现要点（`crates/moji-reader-core/src/library.rs`）：
+
+1. **扩展名优先，文件头纠正**。`container()` 先看扩展名，再看前 4 字节：`Rar!` 是 RAR，
+   `PK` 是 zip。两边不一致就按文件头走——把 `.cbr` 改名成 `.cbz`（或反过来）是常事，
+   直接报「不是有效的 zip」对用户毫无用处。
+2. **页序仍然按文件名自然序**。zip 和 RAR 走同一个 `sort_pages()`，所以
+   `001.jpg` / `002.png` / `10.jpg` 在两个容器里顺序一致，不是条目顺序。
+3. **加密包只识别不解密**。`rar-reader` 会返回明确的错误，这里原样带上去，
+   让用户知道该去找无密码的包，而不是看到一个笼统的「解压失败」。
+
+测试用**手工拼的 RAR 4 stored 包**（`make_cbr`）：环境里没有 rar 写入器
+（7z 不支持 `-tRAR`，`unrar` 只读），但读端要测，所以按 RAR 1.5 格式自己写头——
+`unrar t` 能验通，`rar-reader` 也能读出同样的条目。
 
 ## P5：P2P 换页（str0m / WebRTC DataChannel）
 
@@ -495,7 +516,7 @@ channel 绑定 + ChannelData 回环，`relayed_addr()` 有值、offer 里出现 
 指向无人监听的端口时返回 Err 且会话不受影响（`relayed_addr()` 仍为 None）。
 
 **仍未做的**：中继带宽配额、`XOR-PEER-ADDRESS` 白名单以外的权限刷新策略
-（现在靠 `refresh` 顺带续 permission），以及 CBR/RAR 格式。
+（现在靠 `refresh` 顺带续 permission）。
 
 ## 导入路径不再写死（`GET /api/reader/env`）
 
