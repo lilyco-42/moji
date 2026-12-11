@@ -1673,6 +1673,11 @@ zh = "对方要过 {wants} 页 / 我给过 {served} 页 / 已收 {got} 页"
 en = "wants {wants} / served {served} / received {got}"
 
 [[message]]
+key = "moji.swapDeferred"
+zh = "{n} 页因限速排队中"
+en = "{n} pages queued behind the rate limit"
+
+[[message]]
 key = "moji.swapLog"
 zh = "会话日志"
 en = "session log"

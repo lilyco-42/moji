@@ -1792,6 +1792,10 @@
           "wants",
           "served",
           "inbox",
+          "deferred",
+          "throttled",
+          "limit_bytes_per_sec",
+          "sent_this_window",
           "log"
         ],
         "properties": {
@@ -1801,11 +1805,22 @@
           "connected": {
             "type": "boolean"
           },
+          "deferred": {
+            "type": "integer",
+            "description": "因限速排队还没发出的页数",
+            "minimum": 0
+          },
           "inbox": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SwapItem"
             }
+          },
+          "limit_bytes_per_sec": {
+            "type": "integer",
+            "format": "int64",
+            "description": "当前发送上限（字节/秒），0 表示不限速",
+            "minimum": 0
           },
           "log": {
             "type": "array",
@@ -1813,9 +1828,21 @@
               "type": "string"
             }
           },
+          "sent_this_window": {
+            "type": "integer",
+            "format": "int64",
+            "description": "本窗口已用字节",
+            "minimum": 0
+          },
           "served": {
             "type": "integer",
             "format": "int32",
+            "minimum": 0
+          },
+          "throttled": {
+            "type": "integer",
+            "format": "int32",
+            "description": "累计被限速推迟过多少页",
             "minimum": 0
           },
           "wants": {

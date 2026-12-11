@@ -241,6 +241,12 @@ export function MojiSwap({ knownBook }: { knownBook?: string }) {
               got: String(state?.inbox.length ?? 0),
             })}
           </span>
+          {/* 排队中要说出来：不然「发了没反应」和「在限速排队」看起来一模一样 */}
+          {state && state.deferred > 0 ? (
+            <span className="text-[11px] text-amber-600 dark:text-amber-500">
+              {t("moji.swapDeferred", { n: String(state.deferred) })}
+            </span>
+          ) : null}
         </div>
 
         {state && state.log.length > 0 && (

@@ -656,10 +656,27 @@ export interface components {
         SwapStateView: {
             channel: boolean;
             connected: boolean;
+            /** @description 因限速排队还没发出的页数 */
+            deferred: number;
             inbox: components["schemas"]["SwapItem"][];
+            /**
+             * Format: int64
+             * @description 当前发送上限（字节/秒），0 表示不限速
+             */
+            limit_bytes_per_sec: number;
             log: string[];
+            /**
+             * Format: int64
+             * @description 本窗口已用字节
+             */
+            sent_this_window: number;
             /** Format: int32 */
             served: number;
+            /**
+             * Format: int32
+             * @description 累计被限速推迟过多少页
+             */
+            throttled: number;
             /** Format: int32 */
             wants: number;
         };

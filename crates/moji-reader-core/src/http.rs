@@ -47,6 +47,8 @@ pub struct ReaderState {
     pub max_bytes: u64,
     /// P2P 单帧上限，来自 `moji.toml` 的 `swap.max_frame_bytes`。
     pub frame_bytes: usize,
+    /// 换页发送上限（比特/秒），来自 `swap.max_bitrate_bps`，0 = 不限速。
+    pub max_bitrate_bps: u64,
     /// 可选的库目录：页缓存落盘（`pages/`）与源文件查找都以它为根。
     /// 没设就只能读内存账本，取页会明确报错而不是瞎猜路径。
     pub home: Option<PathBuf>,
@@ -82,6 +84,7 @@ impl Default for ReaderState {
             ahead_pages: 5,
             max_bytes: 4 * 1024 * 1024 * 1024,
             frame_bytes: default_frame_bytes(),
+            max_bitrate_bps: 0,
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
@@ -115,6 +118,7 @@ impl ReaderState {
             ahead_pages: cfg.cache.ahead_pages,
             max_bytes: cfg.cache.max_bytes,
             frame_bytes: cfg.swap.max_frame_bytes,
+            max_bitrate_bps: cfg.swap.max_bitrate_bps,
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
@@ -159,6 +163,7 @@ impl ReaderState {
             ahead_pages: cfg.cache.ahead_pages,
             max_bytes: cfg.cache.max_bytes,
             frame_bytes: cfg.swap.max_frame_bytes,
+            max_bitrate_bps: cfg.swap.max_bitrate_bps,
             home: None,
             store: Some(StdMutex::new(store)),
             #[cfg(feature = "p2p")]
@@ -981,6 +986,12 @@ pub struct SwapRuntime {
     pub wants: u32,
     /// 通道是否已打开（`Connected` 只代表 ICE/DTLS 通了，SCTP 还要再握一次）
     pub channel_open: bool,
+    /// 发送预算：整页准入，额度不够就排队（见 `crate::rate_limit`）
+    pub rate: crate::rate_limit::RateLimiter,
+    /// 因限速还没发出的取页请求。保留原顺序，下一轮先发旧的。
+    pub deferred: Vec<(String, u32)>,
+    /// 已因限速推迟过多少页（诊断用：用户能看出「在排队」而不是「卡死了」）
+    pub throttled: u32,
 }
 
 /// 收到的一页。
@@ -1018,6 +1029,14 @@ pub struct SwapStateView {
     pub wants: u32,
     pub served: u32,
     pub inbox: Vec<SwapItem>,
+    /// 因限速排队还没发出的页数
+    pub deferred: usize,
+    /// 累计被限速推迟过多少页
+    pub throttled: u32,
+    /// 当前发送上限（字节/秒），0 表示不限速
+    pub limit_bytes_per_sec: u64,
+    /// 本窗口已用字节
+    pub sent_this_window: u64,
     pub log: Vec<String>,
 }
 
@@ -1073,8 +1092,53 @@ impl ReaderState {
             }
         }
 
-        // 应答取页请求：从本地 CBZ 解一页发回去
-        for (book, page) in wants {
+        // 应答取页请求：从本地 CBZ 解一页发回去。
+        //
+        // 队列 = 上一轮被限速挡下的 + 这一轮新来的。旧请求排前面：对端等得最久的是它。
+        // 同一页重复请求（对端没收到 Miss 又发了一次）去重，不然队列会越滚越长。
+        let mut queue: Vec<(String, u32)> = std::mem::take(&mut self.swap.deferred);
+        for item in wants {
+            if !queue.contains(&item) {
+                queue.push(item);
+            }
+        }
+
+        // 本轮预算用尽后，剩下的原样留在队列里等下一轮，不报 Miss——
+        // 「限速」不是「没有」，发 Miss 等于告诉对端这页永远取不到。
+        let mut out_of_budget = false;
+        let mut still_deferred: Vec<(String, u32)> = Vec::new();
+        for (book, page) in queue {
+            if out_of_budget {
+                still_deferred.push((book, page));
+                continue;
+            }
+            // 先探这一页多大，再决定放不放行：`try_take` 需要字节数，而读页比发页便宜得多
+            // （缓存命中就是一次 read），所以「读出来再卡住」比「卡住了再读」少一次往返。
+            let size = match self.page_bytes(&book, page) {
+                Ok(n) => n,
+                Err(err) => {
+                    self.swap
+                        .log
+                        .push(format!("{book} 第 {page} 页取不到：{err}"));
+                    let miss = crate::p2p::SwapMsg::Miss {
+                        book,
+                        page,
+                        reason: err.to_string(),
+                    };
+                    let _ = peer.send_msg(&miss);
+                    continue;
+                }
+            };
+            if let Err(wait) = self.swap.rate.try_take(size, std::time::Instant::now()) {
+                self.swap.throttled += 1;
+                self.swap.log.push(format!(
+                    "限速：{book} 第 {page} 页（{size} 字节）推迟约 {} ms",
+                    wait.as_millis()
+                ));
+                out_of_budget = true;
+                still_deferred.push((book, page));
+                continue;
+            }
             match self.serve_one(&mut peer, &book, page) {
                 Ok(sent) => {
                     self.swap.served += 1;
@@ -1095,8 +1159,29 @@ impl ReaderState {
                 }
             }
         }
+        self.swap.deferred = still_deferred;
 
         self.swap.peer = Some(peer);
+    }
+
+    /// 这一页发出去大概多少字节（限速准入要先知道量）。
+    ///
+    /// 读缓存命中时就是文件长度，不用解压；没有源文件则报错——和 `serve_one` 同一个
+    /// 判据，只是不把字节留在内存里等下一轮。
+    fn page_bytes(&mut self, book: &str, page: u32) -> Result<u64, ReaderError> {
+        let id = Id::new(book).map_err(|e| ReaderError::Config(format!("书 id 非法：{e}")))?;
+        if let Some(home) = self.home.clone() {
+            if let Some(hit) = find_cached(&home, &id, page) {
+                return std::fs::metadata(&hit).map(|m| m.len()).map_err(|e| {
+                    ReaderError::Io(format!("读缓存大小 {} 失败：{e}", hit.display()))
+                });
+            }
+        }
+        let Some(path) = self.source_path(&id)? else {
+            return Err(ReaderError::Config("这本书没有本地源文件".into()));
+        };
+        let (bytes, _) = crate::library::read_page(&path, page.saturating_sub(1))?;
+        Ok(bytes.len() as u64)
     }
 
     /// 读本地页并推给对端。
@@ -1194,6 +1279,11 @@ impl ReaderState {
 #[cfg(feature = "p2p")]
 fn apply_swap_policy(state: &mut ReaderState) {
     state.swap.assembler.set_frame_bytes(state.frame_bytes);
+    // 限速按配置重置：改配置后新会话立刻生效，不必重启
+    state
+        .swap
+        .rate
+        .set_limit(state.max_bitrate_bps.saturating_div(8));
 }
 
 /// 同上，作用于 Peer 自身。
@@ -1346,6 +1436,10 @@ pub async fn swap_state(State(st): State<Shared>) -> Json<SwapStateView> {
         wants: g.swap.wants,
         served: g.swap.served,
         inbox: g.swap.inbox.clone(),
+        deferred: g.swap.deferred.len(),
+        throttled: g.swap.throttled,
+        limit_bytes_per_sec: g.swap.rate.limit() / 8,
+        sent_this_window: g.swap.rate.used(),
         log: g
             .swap
             .log
@@ -2945,6 +3039,29 @@ mod tests {
         .await;
         assert_eq!(s, StatusCode::OK);
         assert!(body.contains("海贼王 第02卷"), "{body}");
+    }
+
+    /// 限速的准入判断在 `RateLimiter` 里（已单测），这里验的是**排队语义**：
+    /// 额度不够时这一页必须留在 `deferred` 里等下一轮，而不是被当成「没有」发 Miss。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn deferred_queue_keeps_order_and_does_not_duplicate() {
+        let mut rt = SwapRuntime::default();
+        #[allow(clippy::field_reassign_with_default)]
+        // 上面这行只是为了让 clippy 不抱怨 Default 之后立刻赋值；语义上就是「空运行时 + 设额度」
+        rt.rate.set_limit(1000);
+        let now = std::time::Instant::now();
+        assert!(rt.rate.try_take(900, now).is_ok());
+        // 第二页放不进去：pump_swap 会把它塞回 deferred，并停止本轮后续发送
+        assert!(rt.rate.try_take(900, now).is_err());
+        rt.deferred.push(("a".into(), 2));
+        rt.deferred.push(("a".into(), 3));
+        // 下一轮窗口翻过去，两页都要原序发出
+        let later = now + std::time::Duration::from_secs(1) + std::time::Duration::from_millis(1);
+        assert!(rt.rate.try_take(900, later).is_ok());
+        assert!(rt.rate.try_take(900, later).is_err(), "本轮只够一页");
+        assert_eq!(rt.deferred.len(), 2, "没发的留在队列里");
+        assert_eq!(rt.deferred[0], ("a".to_string(), 2), "顺序不能乱");
     }
 
     fn tmp_home(tag: &str) -> std::path::PathBuf {

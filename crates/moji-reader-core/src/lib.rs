@@ -21,6 +21,9 @@ pub mod p2p;
 /// 离线包 `moji.pack`：把一本书的元数据与页字节打成一个文件。
 #[cfg(feature = "library")]
 pub mod pack;
+/// 换页发送预算（别把上行占死）。
+#[cfg(feature = "p2p")]
+pub mod rate_limit;
 /// STUN 公网地址探测（NAT 后的 srflx 候选）。
 #[cfg(feature = "p2p")]
 pub mod stun;
@@ -229,6 +232,13 @@ pub struct SwapPolicy {
     /// 留空则不申请中继候选（只有 host/srflx，跨网会连不上）。
     #[serde(default)]
     pub turn_servers: Vec<String>,
+    /// 换页发送上限（比特/秒），0 表示不限速。
+    ///
+    /// WebRTC 的拥塞控制管「网能不能承受」，不管「用户愿不愿意」：挂着换页的机器可能
+    /// 同时在开会，把上行跑满的后果是别人的语音卡成机器人。默认 0——多数场景是同一
+    /// 局域网两台自己的设备，限速只会让人等；跨网换页再按需打开。
+    #[serde(default)]
+    pub max_bitrate_bps: u64,
 }
 
 /// 默认只监听本机：换页 socket 一旦绑到外网网卡，同局域网的任何人都能往这个端口发包，
@@ -341,6 +351,13 @@ impl ReaderConfig {
                     "swap.turn_servers 里的地址非法：{raw}（应形如 turn.example.com:3478）"
                 )));
             }
+        }
+        // 上限 1 Gbps：再高就不是「限速」而是笔误（写成字节数之类）。
+        if self.swap.max_bitrate_bps > 1_000_000_000 {
+            return Err(ReaderError::Config(format!(
+                "swap.max_bitrate_bps 最多 1000000000（1 Gbps），当前 {}",
+                self.swap.max_bitrate_bps
+            )));
         }
         if !(1024..=256 * 1024).contains(&self.swap.max_frame_bytes) {
             return Err(ReaderError::Config(format!(
@@ -832,6 +849,20 @@ mod swap_policy_tests {
     }
 
     #[test]
+    fn max_bitrate_rejects_absurd_values_but_allows_zero_and_one_gbps() {
+        let mut cfg = ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        // 0 = 不限速，是默认值
+        cfg.swap.max_bitrate_bps = 0;
+        assert!(cfg.validate().is_ok());
+        cfg.swap.max_bitrate_bps = 1_000_000_000;
+        assert!(cfg.validate().is_ok(), "1 Gbps 是上限，要收");
+        // 超上限：说明写错了（比如把字节数当比特数填了）
+        cfg.swap.max_bitrate_bps = 8_000_000_000;
+        let err = cfg.validate().expect_err("超上限要拒");
+        assert!(format!("{err}").contains("max_bitrate_bps"), "{err}");
+    }
+
+    #[test]
     fn swap_net_defaults_to_loopback_and_keeps_bad_servers_visible() {
         let policy = SwapPolicy {
             max_peers: 4,
@@ -843,6 +874,7 @@ mod swap_policy_tests {
                 "turn:127.0.0.1:3478?user=u&pass=p".into(),
                 "not-a-turn-url".into(),
             ],
+            max_bitrate_bps: 0,
         };
         let net = SwapNet::from_policy(&policy);
         assert_eq!(net.bind, "127.0.0.1:0");
