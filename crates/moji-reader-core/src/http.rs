@@ -800,6 +800,11 @@ async fn get_page(
             let bytes = std::fs::read(&hit)
                 .map_err(|e| ReaderError::Io(format!("读封面 {} 失败：{e}", hit.display())))?;
             let mime = library::mime_of(&hit.to_string_lossy());
+            // 封面不进 LRU（`plan_evict` 跳过 `cover: true`），touch 只为了让
+            // 账本里的 `last_used` 反映「书架确实在用它」，排查时看得出冷热。
+            let mut g = st.write().await;
+            g.cache.touch(&id, 0, now_secs());
+            g.persist()?;
             return Ok(bytes_response(bytes, mime));
         }
     }
@@ -838,6 +843,7 @@ async fn get_page(
             page: q.page,
             bytes: size,
             last_used: now_secs(),
+            cover: false,
         });
         let plan = g.cache.plan_evict(g.max_bytes);
         g.cache.evict(&plan);
@@ -1506,6 +1512,7 @@ impl ReaderState {
                 page,
                 bytes: bytes.len() as u64,
                 last_used: now_secs(),
+                cover: false,
             });
         }
 
@@ -1884,8 +1891,9 @@ async fn import_pack(
     let home =
         home.ok_or_else(|| ReaderError::Config("未配置库目录（home），解包无处落盘".into()))?;
 
-    let written = pack::extract_to_cache(&path, &manifest, &home)?;
-    let bytes: u64 = written.iter().map(|(_, n)| *n).sum();
+    let (written, cover) = pack::extract_to_cache(&path, &manifest, &home)?;
+    let bytes: u64 =
+        written.iter().map(|(_, n)| *n).sum::<u64>() + cover.map(|(n, _)| n).unwrap_or_default();
 
     // 书进书架：和 import 同一条路，页数用清单里的（缓存里可能只解出一部分页，
     // 但书的页数决定翻页范围，用解出的页数会让后半本翻不到）。
@@ -1900,6 +1908,17 @@ async fn import_pack(
             page: *page,
             bytes: *size,
             last_used: now_secs(),
+            cover: false,
+        });
+    }
+    // 封面也记账：`cover: true` 让它躲开 LRU，也让它不被数成「已缓存一页」。
+    if let Some((size, _)) = cover {
+        st.cache.put(CacheEntry {
+            book: book.id.clone(),
+            page: 0,
+            bytes: size,
+            last_used: now_secs(),
+            cover: true,
         });
     }
     #[cfg(feature = "sqlite")]
@@ -2084,6 +2103,7 @@ async fn put_cache_page(
         page: body.page,
         bytes: body.bytes,
         last_used: now_secs(),
+        cover: false,
     });
     // 超配额就返回该删的页，让平台层去删文件——本层不碰 IO。
     // 注意必须 evict：只算不删会让账本无限增长、额度永远「超额却删不掉」。

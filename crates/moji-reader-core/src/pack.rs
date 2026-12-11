@@ -188,17 +188,21 @@ pub fn read_page(path: &Path, entry_name: &str) -> Result<(Vec<u8>, &'static str
 /// 解出来的文件走的是**和在线缓存同一套路径规则**（`library::page_cache_path`），
 /// 所以导入离线包之后，`GET /api/reader/page` 不用任何特殊分支就能命中——
 /// 「离线可读」在实现上就是「缓存里有这些页」。
+/// 解包结果：解出的页 `(页号, 字节数)`，以及封面槽位 `(字节数, 扩展名)`（没有就是 `None`）。
+pub type Extracted = (Vec<(u32, u64)>, Option<(u64, &'static str)>);
+
 pub fn extract_to_cache(
     pack: &Path,
     manifest: &Manifest,
     home: &Path,
-) -> Result<Vec<(u32, u64)>, ReaderError> {
+) -> Result<Extracted, ReaderError> {
     let file =
         File::open(pack).map_err(|e| ReaderError::Io(format!("打不开 {}：{e}", pack.display())))?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file))
         .map_err(|e| ReaderError::Io(format!("不是有效的 moji.pack：{e}")))?;
 
     let mut written: Vec<(u32, u64)> = Vec::new();
+    let mut cover: Option<(u64, &str)> = None;
     // 封面先落：`page == 0` 是封面槽位（`library::page_cache_path` 接受 0 页码，
     // 目录名是 `0.jpg` 之类，不会和 1 基的真实页冲突）。写失败不算导入失败——
     // 封面没有也能用，只是书架会去解第 1 页。
@@ -211,7 +215,13 @@ pub fn extract_to_cache(
                 if let Some(dir) = target.parent() {
                     let _ = std::fs::create_dir_all(dir);
                 }
-                let _ = std::fs::write(&target, &buf);
+                if std::fs::write(&target, &buf).is_ok() {
+                    // 写进账本：不记的话这个文件在 LRU 眼里不存在，淘汰时也不会删，
+                    // 于是磁盘上留下一份没人管、也不计入 `max_bytes` 的字节。
+                    // 记成 `cover: true` 之后，`plan_evict` 会跳过它（一本书一张，
+                    // 清了书架就要重解第 1 页），`offline_pages` 也不会把它数成一页。
+                    cover = Some((buf.len() as u64, ext));
+                }
             }
         }
     }
@@ -236,7 +246,7 @@ pub fn extract_to_cache(
             .map_err(|e| ReaderError::Io(format!("写缓存 {} 失败：{e}", target.display())))?;
         written.push((page, buf.len() as u64));
     }
-    Ok(written)
+    Ok((written, cover))
 }
 
 /// 导出目标路径：`<dir>/<书名>.moji.pack`，文件名里的路径分隔符与冒号换成下划线。

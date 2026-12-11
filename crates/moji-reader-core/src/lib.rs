@@ -412,6 +412,15 @@ pub struct CacheEntry {
     pub page: u32,
     pub bytes: u64,
     pub last_used: i64,
+    /// 这是封面槽位（页码 0）而不是真实页。
+    ///
+    /// 单独标出来，因为账本里有三处语义不能混：
+    /// - **离线可读**按「已缓存页数 ≥ 总页数」算，封面不算一页，混进去会让 19 页的书
+    ///   在只缓存了 18 页时显示「离线可读」；
+    /// - **预取**只该补真实页，页码 0 会永远出现在计划里；
+    /// - **淘汰**不该把它当普通页清掉——一本书就一张，清了下次书架又要现解第 1 页。
+    #[serde(default)]
+    pub cover: bool,
 }
 
 /// 离线缓存索引（真正的字节由调用方存文件，这里只管账）。
@@ -423,6 +432,11 @@ pub struct Cache {
 impl Cache {
     pub fn used(&self) -> u64 {
         self.entries.iter().map(|e| e.bytes).sum()
+    }
+
+    /// 这本书的封面槽位。`None` = 没有单独缓存封面。
+    pub fn cover_entry(&self, book: &Id) -> Option<&CacheEntry> {
+        self.entries.iter().find(|e| &e.book == book && e.cover)
     }
 
     pub fn has(&self, book: &Id, page: u32) -> bool {
@@ -455,18 +469,31 @@ impl Cache {
 
     /// 这本书有几页已离线（用于「离线可读」角标）。
     pub fn offline_pages(&self, book: &Id) -> u32 {
-        self.entries.iter().filter(|e| e.book == *book).count() as u32
+        self.entries
+            .iter()
+            .filter(|e| e.book == *book && !e.cover)
+            .count() as u32
     }
 
     /// 离线可读判定：全书页数都已缓存。
     pub fn fully_offline(&self, book: &Book) -> bool {
-        self.entries.iter().filter(|e| e.book == book.id).count() as u32 >= book.pages
+        self.entries
+            .iter()
+            .filter(|e| e.book == book.id && !e.cover)
+            .count() as u32
+            >= book.pages
     }
 
     /// 预取计划：从当前页往后 `ahead` 页里还没缓存的那些。
     pub fn prefetch_plan(&self, book: &Book, page: u32, ahead: u32) -> Vec<u32> {
         let last = (page + ahead).min(book.pages);
-        (page..=last).filter(|p| !self.has(&book.id, *p)).collect()
+        // 第 1 页有封面槽位也算「有」：封面就是第 1 页的字节，再预取一遍纯属重复下载。
+        let first = if page <= 1 && self.cover_entry(&book.id).is_some() {
+            2
+        } else {
+            page
+        };
+        (first..=last).filter(|p| !self.has(&book.id, *p)).collect()
     }
 
     /// 淘汰到 `max_bytes` 以内，返回被删的页（调用方据此删文件）。
@@ -487,7 +514,8 @@ impl Cache {
         if used <= max_bytes {
             return Vec::new();
         }
-        let mut order: Vec<&CacheEntry> = self.entries.iter().collect();
+        // 封面不参与淘汰：一本书一张，撑不起磁盘，但清掉就要重解第 1 页。
+        let mut order: Vec<&CacheEntry> = self.entries.iter().filter(|e| !e.cover).collect();
         order.sort_by_key(|e| e.last_used);
         let mut out = Vec::new();
         for e in order {
@@ -664,6 +692,7 @@ mod tests {
                 page,
                 bytes: 100,
                 last_used: page as i64,
+                cover: false,
             });
         }
         let victims = cache.plan_evict(150);
@@ -698,18 +727,21 @@ mod tests {
             page: 1,
             bytes: 10,
             last_used: 5,
+            cover: false,
         });
         c.put(CacheEntry {
             book: id("a"),
             page: 2,
             bytes: 10,
             last_used: 1,
+            cover: false,
         });
         c.put(CacheEntry {
             book: id("b"),
             page: 1,
             bytes: 10,
             last_used: 3,
+            cover: false,
         });
         let evicted = c.plan_evict(15);
         assert_eq!(evicted, vec![(id("a"), 2), (id("b"), 1)]);
@@ -723,16 +755,88 @@ mod tests {
             page: 1,
             bytes: 10,
             last_used: 1,
+            cover: false,
         });
         c.put(CacheEntry {
             book: id("a"),
             page: 2,
             bytes: 10,
             last_used: 2,
+            cover: false,
         });
         c.touch(&id("a"), 1, 99);
         let evicted = c.plan_evict(10);
         assert_eq!(evicted, vec![(id("a"), 2)]);
+    }
+
+    #[test]
+    fn cover_does_not_count_as_a_page() {
+        // 2 页的书，只缓存了第 1 页 + 封面：不能算「离线可读」。
+        // 封面就是第 1 页的副本，把它数成一页会让 19 页的书在缓存 18 页时显示可读。
+        let mut c = Cache::default();
+        let b = book("x", 2);
+        c.put(CacheEntry {
+            book: b.id.clone(),
+            page: 1,
+            bytes: 10,
+            last_used: 1,
+            cover: false,
+        });
+        c.put(CacheEntry {
+            book: b.id.clone(),
+            page: 0,
+            bytes: 10,
+            last_used: 1,
+            cover: true,
+        });
+        assert_eq!(c.offline_pages(&b.id), 1);
+        assert!(!c.fully_offline(&b));
+        c.put(CacheEntry {
+            book: b.id.clone(),
+            page: 2,
+            bytes: 10,
+            last_used: 1,
+            cover: false,
+        });
+        assert!(c.fully_offline(&b));
+    }
+
+    #[test]
+    fn cover_survives_eviction_and_prefetch_skips_page_one() {
+        let mut c = Cache::default();
+        let b = book("x", 5);
+        // 封面是「最久没用」的那条：如果它参与淘汰，第一个被删的就是它。
+        c.put(CacheEntry {
+            book: b.id.clone(),
+            page: 0,
+            bytes: 10,
+            last_used: 0,
+            cover: true,
+        });
+        for page in 1..=3u32 {
+            c.put(CacheEntry {
+                book: b.id.clone(),
+                page,
+                bytes: 100,
+                last_used: i64::from(page),
+                cover: false,
+            });
+        }
+        let evicted = c.plan_evict(150); // 只剩 1.5 页的额度
+        assert!(
+            !evicted.iter().any(|(_, p)| *p == 0),
+            "封面不该被淘汰：{evicted:?}"
+        );
+        assert!(c.cover_entry(&b.id).is_some());
+
+        // 有封面就等于有第 1 页：从第 1 页往后看 2 页（1..=3）已全在缓存里，
+        // 所以预取计划是空的——旧实现会把第 1 页列出来（封面明明就是它）。
+        let plan = c.prefetch_plan(&b, 1, 2);
+        assert!(!plan.contains(&1), "封面已在，别再预取第 1 页：{plan:?}");
+        assert!(plan.is_empty(), "1..=3 都缓存了，没什么要补：{plan:?}");
+
+        // 从第 3 页往后看：4、5 还没缓存
+        assert_eq!(c.prefetch_plan(&b, 3, 2), vec![4, 5]);
     }
 
     #[test]
@@ -744,6 +848,7 @@ mod tests {
             page: 1,
             bytes: 1,
             last_used: 0,
+            cover: false,
         });
         assert!(!c.fully_offline(&b));
         c.put(CacheEntry {
@@ -751,6 +856,7 @@ mod tests {
             page: 2,
             bytes: 1,
             last_used: 0,
+            cover: false,
         });
         assert!(c.fully_offline(&b));
         assert_eq!(c.offline_pages(&b.id), 2);

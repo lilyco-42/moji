@@ -20,7 +20,7 @@ use crate::{Book, Cache, CacheEntry, Kind, Progress, ReaderError, Shelf};
 
 /// 当前 schema 版本。改动表结构时 +1，并在 [`Store::migrate`] 里补迁移分支。
 /// 2：加 `book_sources`（CBZ 源文件路径）。老库直接补表，不减不删，向前兼容。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 /// 一个已打开的书架数据库。
 pub struct Store {
@@ -63,6 +63,12 @@ impl Store {
         if version >= SCHEMA_VERSION {
             return Ok(());
         }
+        // v3 → v4：`cache_entries` 要接受 `page = 0`（封面槽位）并多一列 `cover`。
+        // SQLite 改不了已有表的 CHECK 约束，只能重建；`CREATE TABLE IF NOT EXISTS`
+        // 对老库是空操作，所以这一步不能省。
+        if (1..4).contains(&version) {
+            self.upgrade_cache_entries_to_v4()?;
+        }
         self.conn
             .execute_batch(
                 "BEGIN;
@@ -80,9 +86,12 @@ impl Store {
                  );
                  CREATE TABLE IF NOT EXISTS cache_entries (
                      book      TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
-                     page      INTEGER NOT NULL CHECK (page > 0),
+                     -- page = 0 是封面槽位（离线包导入时写下的第 1 页副本）。
+                     -- v4 之前这里是 `CHECK (page > 0)`，封面根本存不进去。
+                     page      INTEGER NOT NULL CHECK (page >= 0),
                      bytes     INTEGER NOT NULL CHECK (bytes >= 0),
                      last_used INTEGER NOT NULL,
+                     cover     INTEGER NOT NULL DEFAULT 0,
                      PRIMARY KEY (book, page)
                  );
                  CREATE INDEX IF NOT EXISTS idx_cache_lru ON cache_entries(last_used);
@@ -103,6 +112,33 @@ impl Store {
             .map_err(storage)?;
         self.conn
             .pragma_update(None, "user_version", SCHEMA_VERSION)
+            .map_err(storage)?;
+        Ok(())
+    }
+
+    /// v3 → v4：把 `cache_entries` 重建成接受 `page >= 0` 且带 `cover` 列的形状。
+    ///
+    /// 先建新表、抄数据、再换名，全程在一个事务里：中途失败就整体回滚，
+    /// 老库还在，下次启动再试一次，不会留下半张表。
+    fn upgrade_cache_entries_to_v4(&mut self) -> Result<(), ReaderError> {
+        self.conn
+            .execute_batch(
+                "BEGIN;
+                 CREATE TABLE cache_entries_v4 (
+                     book      TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                     page      INTEGER NOT NULL CHECK (page >= 0),
+                     bytes     INTEGER NOT NULL CHECK (bytes >= 0),
+                     last_used INTEGER NOT NULL,
+                     cover     INTEGER NOT NULL DEFAULT 0,
+                     PRIMARY KEY (book, page)
+                 );
+                 INSERT INTO cache_entries_v4 (book, page, bytes, last_used, cover)
+                     SELECT book, page, bytes, last_used, 0 FROM cache_entries;
+                 DROP TABLE cache_entries;
+                 ALTER TABLE cache_entries_v4 RENAME TO cache_entries;
+                 CREATE INDEX IF NOT EXISTS idx_cache_lru ON cache_entries(last_used);
+                 COMMIT;",
+            )
             .map_err(storage)?;
         Ok(())
     }
@@ -195,7 +231,7 @@ impl Store {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT book, page, bytes, last_used
+                "SELECT book, page, bytes, last_used, cover
                  FROM cache_entries ORDER BY last_used ASC, book, page",
             )
             .map_err(storage)?;
@@ -206,16 +242,18 @@ impl Store {
                     r.get::<_, u32>(1)?,
                     r.get::<_, i64>(2)? as u64,
                     r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)? != 0,
                 ))
             })
             .map_err(storage)?;
         for row in rows {
-            let (book, page, bytes, last_used) = row.map_err(storage)?;
+            let (book, page, bytes, last_used, cover) = row.map_err(storage)?;
             cache.entries.push(CacheEntry {
                 book: Id::new(book).map_err(storage)?,
                 page,
                 bytes,
                 last_used,
+                cover,
             });
         }
         Ok(cache)
@@ -282,10 +320,17 @@ impl Store {
     pub fn upsert_cache_entry(&self, e: &CacheEntry) -> Result<(), ReaderError> {
         self.conn
             .execute(
-                "INSERT INTO cache_entries (book, page, bytes, last_used)
-                 VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(book, page) DO UPDATE SET bytes = ?3, last_used = ?4",
-                params![e.book.as_str(), e.page, e.bytes as i64, e.last_used],
+                "INSERT INTO cache_entries (book, page, bytes, last_used, cover)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(book, page)
+                 DO UPDATE SET bytes = ?3, last_used = ?4, cover = ?5",
+                params![
+                    e.book.as_str(),
+                    e.page,
+                    e.bytes as i64,
+                    e.last_used,
+                    i64::from(e.cover)
+                ],
             )
             .map_err(storage)?;
         Ok(())
@@ -548,6 +593,56 @@ mod tests {
         Id::new(s).expect("合法 id")
     }
 
+    #[test]
+    fn v3_database_upgrades_to_accept_cover_slots() {
+        // 老库：`cache_entries` 带 `CHECK (page > 0)`，没有 `cover` 列。
+        // 直接建出那个形状，再把 user_version 设成 3，模拟升级前的真实文件。
+        let path = db_path("v3-upgrade");
+        {
+            let conn = rusqlite::Connection::open(&path).expect("建库");
+            conn.execute_batch(
+                "PRAGMA user_version = 3;
+                 CREATE TABLE books (
+                     id TEXT PRIMARY KEY NOT NULL, title TEXT NOT NULL,
+                     pages INTEGER NOT NULL CHECK (pages > 0),
+                     kind TEXT NOT NULL CHECK (kind IN ('comic','music'))
+                 );
+                 CREATE TABLE cache_entries (
+                     book TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+                     page INTEGER NOT NULL CHECK (page > 0),
+                     bytes INTEGER NOT NULL CHECK (bytes >= 0),
+                     last_used INTEGER NOT NULL,
+                     PRIMARY KEY (book, page)
+                 );
+                 INSERT INTO books VALUES ('x', 'X', 3, 'comic');
+                 INSERT INTO cache_entries VALUES ('x', 1, 100, 5);",
+            )
+            .expect("老 schema");
+        }
+
+        let s = Store::open(&path).expect("升级");
+        // 老数据还在
+        let cache = s.load_cache().expect("读缓存");
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.entries[0].page, 1);
+        assert!(!cache.entries[0].cover, "老记录都是真实页");
+
+        // 新能力：能存页码 0 的封面槽位
+        s.upsert_cache_entry(&CacheEntry {
+            book: id("x"),
+            page: 0,
+            bytes: 40,
+            last_used: 9,
+            cover: true,
+        })
+        .expect("存封面");
+        let cache = s.load_cache().expect("读缓存");
+        let cover = cache.cover_entry(&id("x")).expect("封面要在账本里");
+        assert_eq!(cover.bytes, 40);
+        assert!(cover.cover);
+        assert_eq!(cache.offline_pages(&id("x")), 1, "封面不算一页");
+    }
+
     fn book(name: &str, pages: u32) -> Book {
         Book {
             id: id(name),
@@ -702,6 +797,7 @@ mod tests {
                 page: 2,
                 bytes: 300,
                 last_used: 20,
+                cover: false,
             })
             .expect("页2");
             s.upsert_cache_entry(&CacheEntry {
@@ -709,6 +805,7 @@ mod tests {
                 page: 1,
                 bytes: 100,
                 last_used: 10,
+                cover: false,
             })
             .expect("页1");
         }
@@ -737,6 +834,7 @@ mod tests {
             page: 2,
             bytes: 64,
             last_used: 1,
+            cover: false,
         })
         .expect("缓存");
         assert!(s.remove_book(&id("gone")).expect("删书"));
@@ -785,6 +883,7 @@ mod tests {
                 page,
                 bytes: 100,
                 last_used: i64::from(page),
+                cover: false,
             })
             .expect("登记");
         }
