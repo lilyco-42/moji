@@ -46,7 +46,8 @@ pub async fn serve(opts: Options) -> std::io::Result<()> {
 
     let reader_state = open_reader_state(&home);
     for raw in &reader_state.swap_net.warned {
-        eprintln!("[moji] swap.stun_servers 里的地址用不了，已忽略：{raw}");
+        // warned 里混着 STUN 和 TURN 的坏条目，原文照印最省事——用户改的是配置，不是日志。
+        eprintln!("[moji] swap 服务器地址用不了，已忽略：{raw}");
     }
     let reader_app = reader_router(Arc::new(RwLock::new(reader_state))).layer(
         axum::middleware::from_fn_with_state(Arc::clone(&state), guard),
