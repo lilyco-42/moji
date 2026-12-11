@@ -339,6 +339,7 @@ export const ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ["moji.swapWanted", "已请求第 {page} 页", "requested page {page}"],
   ["moji.swapWantRejected", "对端缓冲满了，稍后再试", "peer buffer full, retry later"],
   ["moji.swapStats", "对方要过 {wants} 页 / 我给过 {served} 页 / 已收 {got} 页", "wants {wants} / served {served} / received {got}"],
+  ["moji.swapPeers", "{n} 个对端在线", "{n} peers online"],
   ["moji.swapDeferred", "{n} 页因限速排队中", "{n} pages queued behind the rate limit"],
   ["moji.swapLog", "会话日志", "session log"],
   ["moji.import", "导入 CBZ", "Import CBZ"],

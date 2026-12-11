@@ -641,6 +641,8 @@ export interface components {
         SwapItem: {
             book: string;
             bytes: number;
+            /** @description 这页是谁给的（`SwapPeer::id`）。多对端时「谁给的」是排障第一问。 */
+            from: string;
             mime: string;
             /** Format: int32 */
             page: number;
@@ -665,6 +667,8 @@ export interface components {
              */
             limit_bytes_per_sec: number;
             log: string[];
+            /** @description 当前对端数（上限见配置 `swap.max_peers`） */
+            peers: number;
             /**
              * Format: int64
              * @description 本窗口已用字节

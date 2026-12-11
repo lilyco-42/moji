@@ -1740,7 +1740,8 @@
           "book",
           "page",
           "mime",
-          "bytes"
+          "bytes",
+          "from"
         ],
         "properties": {
           "book": {
@@ -1749,6 +1750,10 @@
           "bytes": {
             "type": "integer",
             "minimum": 0
+          },
+          "from": {
+            "type": "string",
+            "description": "这页是谁给的（`SwapPeer::id`）。多对端时「谁给的」是排障第一问。"
           },
           "mime": {
             "type": "string"
@@ -1789,6 +1794,7 @@
         "required": [
           "connected",
           "channel",
+          "peers",
           "wants",
           "served",
           "inbox",
@@ -1827,6 +1833,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "peers": {
+            "type": "integer",
+            "description": "当前对端数（上限见配置 `swap.max_peers`）",
+            "minimum": 0
           },
           "sent_this_window": {
             "type": "integer",

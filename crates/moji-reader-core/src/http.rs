@@ -49,6 +49,8 @@ pub struct ReaderState {
     pub frame_bytes: usize,
     /// 换页发送上限（比特/秒），来自 `swap.max_bitrate_bps`，0 = 不限速。
     pub max_bitrate_bps: u64,
+    /// 同时在线的对端上限，来自 `swap.max_peers`。超了 `swap_offer`/`swap_answer` 报 `RoomFull`。
+    pub max_peers: u8,
     /// 可选的库目录：页缓存落盘（`pages/`）与源文件查找都以它为根。
     /// 没设就只能读内存账本，取页会明确报错而不是瞎猜路径。
     pub home: Option<PathBuf>,
@@ -85,6 +87,7 @@ impl Default for ReaderState {
             max_bytes: 4 * 1024 * 1024 * 1024,
             frame_bytes: default_frame_bytes(),
             max_bitrate_bps: 0,
+            max_peers: 4,
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
@@ -119,6 +122,7 @@ impl ReaderState {
             max_bytes: cfg.cache.max_bytes,
             frame_bytes: cfg.swap.max_frame_bytes,
             max_bitrate_bps: cfg.swap.max_bitrate_bps,
+            max_peers: cfg.swap.max_peers,
             home: None,
             #[cfg(feature = "sqlite")]
             store: None,
@@ -164,6 +168,7 @@ impl ReaderState {
             max_bytes: cfg.cache.max_bytes,
             frame_bytes: cfg.swap.max_frame_bytes,
             max_bitrate_bps: cfg.swap.max_bitrate_bps,
+            max_peers: cfg.swap.max_peers,
             home: None,
             store: Some(StdMutex::new(store)),
             #[cfg(feature = "p2p")]
@@ -971,12 +976,40 @@ fn xml_escape(raw: &str) -> String {
 // 顺带自动应答对端的取页请求 —— 前端本来就在轮询缓存与进度，多这一个不额外开线程。
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// 一个对端的会话。
+///
+/// 之前这里是 `peer: Option<Peer>`——单对端。`swap.max_peers` 配置从第一天就存在，
+/// 但只被状态机 `advance()` 用来挡「房间满」，实际永远只有一条连接：配置在说谎。
+/// 现在每个对端一份 `Peer` + 一份 `FrameAssembler`。
+///
+/// **拼装器必须按对端分开**：两个对端同时各发半页，共用一个组装器时后到的
+/// `Page` 头会覆盖前一个的 target，收完整页时就会落到错的书/页号上。
+#[cfg(feature = "p2p")]
+pub struct SwapPeer {
+    /// 稳定标识：绑定的本地 UDP 端口。日志与排队队列都靠它区分「谁在等」。
+    pub id: String,
+    pub peer: crate::p2p::Peer,
+    pub assembler: crate::p2p::FrameAssembler,
+    /// 这个对端连上过没有（断线后保留，日志里能看出「曾经是谁」）
+    pub connected: bool,
+}
+
+#[cfg(feature = "p2p")]
+impl std::fmt::Debug for SwapPeer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SwapPeer")
+            .field("id", &self.id)
+            .field("connected", &self.connected)
+            .finish()
+    }
+}
+
 /// 换页会话的运行时状态。
 #[cfg(feature = "p2p")]
 #[derive(Default)]
 pub struct SwapRuntime {
-    peer: Option<crate::p2p::Peer>,
-    assembler: crate::p2p::FrameAssembler,
+    /// 所有对端。上限 `swap.max_peers`，超了直接拒（`ReaderError::RoomFull`）。
+    peers: Vec<SwapPeer>,
     /// 已收到的整页（同时已落盘、已记账）
     pub inbox: Vec<SwapItem>,
     pub log: Vec<String>,
@@ -988,8 +1021,8 @@ pub struct SwapRuntime {
     pub channel_open: bool,
     /// 发送预算：整页准入，额度不够就排队（见 `crate::rate_limit`）
     pub rate: crate::rate_limit::RateLimiter,
-    /// 因限速还没发出的取页请求。保留原顺序，下一轮先发旧的。
-    pub deferred: Vec<(String, u32)>,
+    /// 因限速还没发出的取页请求 `(对端 id, 书, 页)`。保留原顺序，下一轮先发旧的。
+    pub deferred: Vec<(String, String, u32)>,
     /// 已因限速推迟过多少页（诊断用：用户能看出「在排队」而不是「卡死了」）
     pub throttled: u32,
 }
@@ -1003,6 +1036,8 @@ pub struct SwapItem {
     pub page: u32,
     pub mime: String,
     pub bytes: usize,
+    /// 这页是谁给的（`SwapPeer::id`）。多对端时「谁给的」是排障第一问。
+    pub from: String,
 }
 
 #[cfg(feature = "p2p")]
@@ -1026,6 +1061,8 @@ pub struct SwapWant {
 pub struct SwapStateView {
     pub connected: bool,
     pub channel: bool,
+    /// 当前对端数（上限见配置 `swap.max_peers`）
+    pub peers: usize,
     pub wants: u32,
     pub served: u32,
     pub inbox: Vec<SwapItem>,
@@ -1042,51 +1079,69 @@ pub struct SwapStateView {
 
 #[cfg(feature = "p2p")]
 impl ReaderState {
-    /// 驱动一次：收包、处理事件、把对端的取页请求答掉。
+    /// 驱动一次：逐个对端收包、处理事件、把取页请求答掉。
     ///
-    /// 把 peer 临时取出再放回，避免「持有 &mut self.swap.peer 同时又要用 self.shelf」
-    /// 这种自相矛盾的借用。
+    /// 把对端整体取出再放回（`std::mem::take`），避免「持有 `&mut self.swap.peers`
+    /// 同时又要用 `self.shelf`」这种自相矛盾的借用。
     fn pump_swap(&mut self) {
-        let Some(mut peer) = self.swap.peer.take() else {
-            return;
-        };
+        let mut peers = std::mem::take(&mut self.swap.peers);
+        // 本轮新到的取页请求：(对端 id, 书, 页)
+        let mut wants: Vec<(String, String, u32)> = Vec::new();
 
-        let events = match peer.drive() {
-            Ok(events) => events,
-            Err(err) => {
-                self.swap.log.push(format!("驱动失败：{err}"));
-                self.swap.peer = Some(peer);
-                return;
+        for slot in peers.iter_mut() {
+            let peer_id = slot.id.clone();
+            let events = match slot.peer.drive() {
+                Ok(events) => events,
+                Err(err) => {
+                    self.swap.log.push(format!("[{peer_id}] 驱动失败：{err}"));
+                    continue;
+                }
+            };
+            // 断线的对端不再应答任何东西，但留在列表里等它自己重连或超时清理
+            if slot.peer.is_connected() && !slot.connected {
+                slot.connected = true;
             }
-        };
 
-        let mut wants: Vec<(String, u32)> = Vec::new();
-        for event in events {
-            match event {
-                crate::p2p::P2pEvent::Connected => self.swap.log.push("已连上对端".into()),
-                crate::p2p::P2pEvent::ChannelOpen => {
-                    self.swap.channel_open = true;
-                    self.swap.log.push("换页通道已打开".into());
-                }
-                crate::p2p::P2pEvent::Disconnected => self.swap.log.push("对端断开".into()),
-                crate::p2p::P2pEvent::Text(text) => {
-                    match serde_json::from_str::<crate::p2p::SwapMsg>(&text) {
-                        Ok(crate::p2p::SwapMsg::Want { book, page }) => {
-                            self.swap.wants += 1;
-                            wants.push((book, page));
-                        }
-                        Ok(msg @ crate::p2p::SwapMsg::Page { .. }) => {
-                            // 页头先进组装器：后面的二进制帧要靠它知道书/页号与 MIME
-                            self.swap.assembler.push(Some(&msg), None);
-                        }
-                        Ok(crate::p2p::SwapMsg::Bye) => self.swap.log.push("对端说再见".into()),
-                        Ok(other) => self.swap.log.push(format!("收到业务消息：{other:?}")),
-                        Err(_) => self.swap.log.push(format!("收到非 JSON 文本：{text}")),
+            for event in events {
+                match event {
+                    crate::p2p::P2pEvent::Connected => {
+                        slot.connected = true;
+                        self.swap.log.push(format!("[{peer_id}] 已连上对端"));
                     }
-                }
-                crate::p2p::P2pEvent::Binary(bytes) => {
-                    if let Some((mime, page)) = self.swap.assembler.push(None, Some(&bytes)) {
-                        self.accept_page_bytes(&mime, &page);
+                    crate::p2p::P2pEvent::ChannelOpen => {
+                        self.swap.channel_open = true;
+                        self.swap.log.push(format!("[{peer_id}] 换页通道已打开"));
+                    }
+                    crate::p2p::P2pEvent::Disconnected => {
+                        self.swap.log.push(format!("[{peer_id}] 对端断开"));
+                    }
+                    crate::p2p::P2pEvent::Text(text) => {
+                        match serde_json::from_str::<crate::p2p::SwapMsg>(&text) {
+                            Ok(crate::p2p::SwapMsg::Want { book, page }) => {
+                                self.swap.wants += 1;
+                                wants.push((peer_id.clone(), book, page));
+                            }
+                            Ok(msg @ crate::p2p::SwapMsg::Page { .. }) => {
+                                // 页头先进**这个对端**的组装器：后面的二进制帧要靠它知道书/页号
+                                slot.assembler.push(Some(&msg), None);
+                            }
+                            Ok(crate::p2p::SwapMsg::Bye) => {
+                                self.swap.log.push(format!("[{peer_id}] 对端说再见"))
+                            }
+                            Ok(other) => self
+                                .swap
+                                .log
+                                .push(format!("[{peer_id}] 收到业务消息：{other:?}")),
+                            Err(_) => self
+                                .swap
+                                .log
+                                .push(format!("[{peer_id}] 收到非 JSON 文本：{text}")),
+                        }
+                    }
+                    crate::p2p::P2pEvent::Binary(bytes) => {
+                        if let Some((mime, page)) = slot.assembler.push(None, Some(&bytes)) {
+                            self.accept_page_bytes(&mime, &page, &peer_id);
+                        }
                     }
                 }
             }
@@ -1095,8 +1150,8 @@ impl ReaderState {
         // 应答取页请求：从本地 CBZ 解一页发回去。
         //
         // 队列 = 上一轮被限速挡下的 + 这一轮新来的。旧请求排前面：对端等得最久的是它。
-        // 同一页重复请求（对端没收到 Miss 又发了一次）去重，不然队列会越滚越长。
-        let mut queue: Vec<(String, u32)> = std::mem::take(&mut self.swap.deferred);
+        // 同一对端的同一页重复请求（对端没收到 Miss 又发了一次）去重，不然队列越滚越长。
+        let mut queue: Vec<(String, String, u32)> = std::mem::take(&mut self.swap.deferred);
         for item in wants {
             if !queue.contains(&item) {
                 queue.push(item);
@@ -1106,62 +1161,108 @@ impl ReaderState {
         // 本轮预算用尽后，剩下的原样留在队列里等下一轮，不报 Miss——
         // 「限速」不是「没有」，发 Miss 等于告诉对端这页永远取不到。
         let mut out_of_budget = false;
-        let mut still_deferred: Vec<(String, u32)> = Vec::new();
-        for (book, page) in queue {
+        let mut still_deferred: Vec<(String, String, u32)> = Vec::new();
+        for (peer_id, book, page) in queue {
             if out_of_budget {
-                still_deferred.push((book, page));
+                still_deferred.push((peer_id, book, page));
                 continue;
             }
+            // 对端可能在两轮之间断开了：不发、不排队，直接丢（重连后会重新要）
+            let Some(idx) = peers.iter().position(|p| p.id == peer_id) else {
+                continue;
+            };
             // 先探这一页多大，再决定放不放行：`try_take` 需要字节数，而读页比发页便宜得多
-            // （缓存命中就是一次 read），所以「读出来再卡住」比「卡住了再读」少一次往返。
+            // （缓存命中就是一次 metadata），所以「读出来再卡住」比「卡住了再读」少一次往返。
             let size = match self.page_bytes(&book, page) {
                 Ok(n) => n,
                 Err(err) => {
                     self.swap
                         .log
-                        .push(format!("{book} 第 {page} 页取不到：{err}"));
+                        .push(format!("[{peer_id}] {book} 第 {page} 页取不到：{err}"));
                     let miss = crate::p2p::SwapMsg::Miss {
                         book,
                         page,
                         reason: err.to_string(),
                     };
-                    let _ = peer.send_msg(&miss);
+                    let _ = peers[idx].peer.send_msg(&miss);
                     continue;
                 }
             };
             if let Err(wait) = self.swap.rate.try_take(size, std::time::Instant::now()) {
                 self.swap.throttled += 1;
                 self.swap.log.push(format!(
-                    "限速：{book} 第 {page} 页（{size} 字节）推迟约 {} ms",
+                    "[{peer_id}] 限速：{book} 第 {page} 页（{size} 字节）推迟约 {} ms",
                     wait.as_millis()
                 ));
                 out_of_budget = true;
-                still_deferred.push((book, page));
+                still_deferred.push((peer_id, book, page));
                 continue;
             }
-            match self.serve_one(&mut peer, &book, page) {
+            // 分两段借用：先取到 `&mut Peer`，再调 `self` 上的读页逻辑。
+            // 直接 `self.serve_one(&mut peers[idx].peer, ..)` 会让借用检查器认为
+            // `peers` 被 `self` 借走了。
+            let mut taken = std::mem::replace(
+                &mut peers[idx].peer,
+                crate::p2p::Peer::new(&self.swap_net.bind)
+                    .expect("临时占位 peer：bind 已在启动时校验过"),
+            );
+            let result = self.serve_one(&mut taken, &book, page);
+            peers[idx].peer = taken;
+            match result {
                 Ok(sent) => {
                     self.swap.served += 1;
-                    self.swap
-                        .log
-                        .push(format!("已发送 {book} 第 {page} 页（{sent} 字节）"));
+                    self.swap.log.push(format!(
+                        "[{peer_id}] 已发送 {book} 第 {page} 页（{sent} 字节）"
+                    ));
                 }
                 Err(err) => {
                     self.swap
                         .log
-                        .push(format!("{book} 第 {page} 页发不出去：{err}"));
+                        .push(format!("[{peer_id}] {book} 第 {page} 页发不出去：{err}"));
                     let miss = crate::p2p::SwapMsg::Miss {
                         book,
                         page,
                         reason: err.to_string(),
                     };
-                    let _ = peer.send_msg(&miss);
+                    let _ = peers[idx].peer.send_msg(&miss);
                 }
             }
         }
         self.swap.deferred = still_deferred;
+        self.swap.peers = peers;
+    }
 
-        self.swap.peer = Some(peer);
+    /// 加一个对端；超过 `max_peers` 直接拒。
+    fn push_peer(&mut self, peer: crate::p2p::Peer) -> Result<(), ReaderError> {
+        if self.swap.peers.len() >= usize::from(self.max_peers) {
+            return Err(ReaderError::RoomFull(self.max_peers));
+        }
+        let id = peer
+            .local_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| format!("peer-{}", self.swap.peers.len() + 1));
+        self.swap.peers.push(SwapPeer {
+            id,
+            peer,
+            assembler: crate::p2p::FrameAssembler::default(),
+            connected: false,
+        });
+        Ok(())
+    }
+
+    /// 找一个可用的对端：优先已连上的，否则第一个。
+    ///
+    /// 「发 Want」与「吃 answer」都需要挑一个对端，但两处要的不是同一种：
+    /// 前者要「能收的」，后者要「正在握手的」。所以这里只给「优先连上的」这一个策略，
+    /// 握手相关的调用方自己用 `peers.last_mut()`。
+    fn active_peer(&mut self) -> Option<&mut SwapPeer> {
+        let idx = self
+            .swap
+            .peers
+            .iter()
+            .position(|p| p.connected)
+            .unwrap_or(0);
+        self.swap.peers.get_mut(idx)
     }
 
     /// 这一页发出去大概多少字节（限速准入要先知道量）。
@@ -1220,12 +1321,19 @@ impl ReaderState {
     }
 
     /// 收到一页：落盘 + 记账（离线能读，账本也算得对）。
-    fn accept_page_bytes(&mut self, mime: &str, bytes: &[u8]) {
-        // 书与页号来自紧邻的那条 `Page` 头，组装器已经把 mime 记下了。
-        let Some(target) = self.swap.assembler.take_target() else {
+    fn accept_page_bytes(&mut self, mime: &str, bytes: &[u8], from: &str) {
+        // 书与页号来自紧邻的那条 `Page` 头，**这个对端**的组装器已经把 mime 记下了。
+        // 多对端时按对端取 target 是关键：共用一个组装器会让 A 的页头配 B 的字节。
+        let target = self
+            .swap
+            .peers
+            .iter_mut()
+            .find(|p| p.id == from)
+            .and_then(|p| p.assembler.take_target());
+        let Some(target) = target else {
             self.swap
                 .log
-                .push(format!("收到 {mime} 页但没有 Page 头，丢弃"));
+                .push(format!("[{from}] 收到 {mime} 页但没有 Page 头，丢弃"));
             return;
         };
         let crate::p2p::PageTarget {
@@ -1270,15 +1378,19 @@ impl ReaderState {
             page,
             mime: mime.to_string(),
             bytes: bytes.len(),
+            from: from.to_string(),
         });
-        self.swap.log.push(format!("收到第 {page} 页"));
+        self.swap.log.push(format!("[{from}] 收到第 {page} 页"));
     }
 }
 
 /// 把配置里的帧上限同步给拼装器（接收端判「末片更短」必须与发送端一致）。
 #[cfg(feature = "p2p")]
 fn apply_swap_policy(state: &mut ReaderState) {
-    state.swap.assembler.set_frame_bytes(state.frame_bytes);
+    // 每个对端一份组装器：帧上限要逐个同步，否则新加的对端会用默认值判「末片更短」
+    for slot in state.swap.peers.iter_mut() {
+        slot.assembler.set_frame_bytes(state.frame_bytes);
+    }
     // 限速按配置重置：改配置后新会话立刻生效，不必重启
     state
         .swap
@@ -1347,7 +1459,7 @@ pub async fn swap_offer(State(st): State<Shared>) -> Result<Json<SwapSdp>, Reade
     log_reflexive(&mut g.swap.log, &got);
     gather_relay(&mut peer, &turn, &mut g.swap.log);
     let sdp = peer.create_offer()?;
-    g.swap.peer = Some(peer);
+    g.push_peer(peer)?;
     g.swap.log.push("已生成 offer，把这段文本交给对端".into());
     Ok(Json(SwapSdp { sdp }))
 }
@@ -1372,7 +1484,7 @@ pub async fn swap_answer(
     gather_relay(&mut peer, &turn, &mut g.swap.log);
     let sdp = peer.accept_offer(&req.sdp)?;
     peer.drive()?;
-    g.swap.peer = Some(peer);
+    g.push_peer(peer)?;
     g.swap.log.push("已生成 answer，交回给发起方".into());
     Ok(Json(SwapSdp { sdp }))
 }
@@ -1387,10 +1499,12 @@ pub async fn swap_finish(
     Json(req): Json<SwapSdp>,
 ) -> Result<Json<serde_json::Value>, ReaderError> {
     let mut g = st.write().await;
-    let Some(peer) = g.swap.peer.as_mut() else {
+    // 吃 answer 的是「刚发出 offer 的那个」——也就是最后加进来的对端。
+    // 用 `active_peer`（优先已连上的）会挑错：握手完成前没有任何对端是 connected。
+    let Some(slot) = g.swap.peers.last_mut() else {
         return Err(ReaderError::Config("P2P 会话不存在，先要 offer".into()));
     };
-    peer.accept_answer(&req.sdp)?;
+    slot.peer.accept_answer(&req.sdp)?;
     g.swap.log.push("已吃下 answer，等握手".into());
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -1407,10 +1521,10 @@ pub async fn swap_want(
     let mut g = st.write().await;
     let id =
         Id::new(req.book.clone()).map_err(|e| ReaderError::Config(format!("书 id 非法：{e}")))?;
-    let Some(peer) = g.swap.peer.as_mut() else {
+    let Some(slot) = g.active_peer() else {
         return Err(ReaderError::Config("P2P 会话不存在".into()));
     };
-    let sent = peer.send_msg(&crate::p2p::SwapMsg::Want {
+    let sent = slot.peer.send_msg(&crate::p2p::SwapMsg::Want {
         book: id.as_str().to_string(),
         page: req.page,
     })?;
@@ -1424,15 +1538,12 @@ pub async fn swap_want(
 pub async fn swap_state(State(st): State<Shared>) -> Json<SwapStateView> {
     let mut g = st.write().await;
     g.pump_swap();
-    let connected = g
-        .swap
-        .peer
-        .as_ref()
-        .map(|p| p.is_connected())
-        .unwrap_or(false);
+    // 「连上了」= 至少有一个对端在连着；单对端时与旧语义完全一致。
+    let connected = g.swap.peers.iter().any(|p| p.peer.is_connected());
     Json(SwapStateView {
         connected,
         channel: g.swap.channel_open,
+        peers: g.swap.peers.len(),
         wants: g.swap.wants,
         served: g.swap.served,
         inbox: g.swap.inbox.clone(),
@@ -3054,14 +3165,107 @@ mod tests {
         assert!(rt.rate.try_take(900, now).is_ok());
         // 第二页放不进去：pump_swap 会把它塞回 deferred，并停止本轮后续发送
         assert!(rt.rate.try_take(900, now).is_err());
-        rt.deferred.push(("a".into(), 2));
-        rt.deferred.push(("a".into(), 3));
+        rt.deferred.push(("127.0.0.1:5001".into(), "a".into(), 2));
+        rt.deferred.push(("127.0.0.1:5001".into(), "a".into(), 3));
         // 下一轮窗口翻过去，两页都要原序发出
         let later = now + std::time::Duration::from_secs(1) + std::time::Duration::from_millis(1);
         assert!(rt.rate.try_take(900, later).is_ok());
         assert!(rt.rate.try_take(900, later).is_err(), "本轮只够一页");
         assert_eq!(rt.deferred.len(), 2, "没发的留在队列里");
-        assert_eq!(rt.deferred[0], ("a".to_string(), 2), "顺序不能乱");
+        assert_eq!(
+            rt.deferred[0],
+            ("127.0.0.1:5001".to_string(), "a".to_string(), 2),
+            "顺序不能乱"
+        );
+    }
+
+    // ------------------------------------------------------ 多对端（max_peers）
+
+    /// `swap.max_peers` 从第一天就在配置里，但此前只被状态机用来挡「房间满」，
+    /// 实际永远只有一条连接——配置在说谎。这条测试钉住「真的能加第二个对端」。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn max_peers_caps_the_peer_list_and_reports_room_full() {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let mut state = ReaderState::open(
+            &cfg,
+            #[cfg(feature = "sqlite")]
+            {
+                Store::open(std::env::temp_dir().join("moji-max-peers-test.db")).expect("打开库")
+            },
+        )
+        .expect("建状态");
+        state.max_peers = 2;
+
+        let bind = state.swap_net.bind.clone();
+        state
+            .push_peer(crate::p2p::Peer::new(&bind).expect("第一个对端"))
+            .expect("第一位");
+        state
+            .push_peer(crate::p2p::Peer::new(&bind).expect("第二个对端"))
+            .expect("第二位");
+        assert_eq!(state.swap.peers.len(), 2);
+
+        let err = state
+            .push_peer(crate::p2p::Peer::new(&bind).expect("第三个对端"))
+            .expect_err("超过上限要被拒");
+        assert_eq!(err, ReaderError::RoomFull(2), "要报房间满而不是静默丢弃");
+        assert_eq!(state.swap.peers.len(), 2, "被拒的对端不该留在列表里");
+    }
+
+    /// 每个对端一份组装器：两个对端各发半页时，页头不能串。
+    ///
+    /// 共用一个组装器时后到的 `Page` 头会覆盖前一个的 target，收完整页就会落到
+    /// 错的书/页号上——这类 bug 只在多对端下出现，单对端永远测不到。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn each_peer_assembles_its_own_page() {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let mut state = ReaderState::open(
+            &cfg,
+            #[cfg(feature = "sqlite")]
+            {
+                Store::open(std::env::temp_dir().join("moji-multi-peer-asm.db")).expect("打开库")
+            },
+        )
+        .expect("建状态");
+        let bind = state.swap_net.bind.clone();
+        state
+            .push_peer(crate::p2p::Peer::new(&bind).expect("A"))
+            .expect("A");
+        state
+            .push_peer(crate::p2p::Peer::new(&bind).expect("B"))
+            .expect("B");
+        let a = state.swap.peers[0].id.clone();
+        let b = state.swap.peers[1].id.clone();
+        assert_ne!(a, b, "对端 id 要能区分");
+
+        // A 发第 5 页的头，B 发第 9 页的头（都还没发字节）
+        let head = |page: u32| crate::p2p::SwapMsg::Page {
+            book: "onepiece-01".into(),
+            page,
+            title: "海贼王".into(),
+            pages: 20,
+            mime: "image/png".into(),
+        };
+        for slot in state.swap.peers.iter_mut() {
+            let msg = if slot.id == a { head(5) } else { head(9) };
+            slot.assembler.push(Some(&msg), None);
+        }
+
+        // 各自取自己的 target：A 必须是 5，B 必须是 9
+        let targets: Vec<(String, u32)> = state
+            .swap
+            .peers
+            .iter_mut()
+            .map(|p| {
+                (
+                    p.id.clone(),
+                    p.assembler.take_target().expect("target").page,
+                )
+            })
+            .collect();
+        assert_eq!(targets, vec![(a, 5), (b, 9)], "页头不能串");
     }
 
     fn tmp_home(tag: &str) -> std::path::PathBuf {

@@ -241,6 +241,12 @@ export function MojiSwap({ knownBook }: { knownBook?: string }) {
               got: String(state?.inbox.length ?? 0),
             })}
           </span>
+          {/* 多对端：几个人连着要直接看见，否则「我明明只连了一台」会变成排障悬案 */}
+          {state && state.peers > 1 ? (
+            <span className="text-[11px] text-muted-foreground">
+              {t("moji.swapPeers", { n: String(state.peers) })}
+            </span>
+          ) : null}
           {/* 排队中要说出来：不然「发了没反应」和「在限速排队」看起来一模一样 */}
           {state && state.deferred > 0 ? (
             <span className="text-[11px] text-amber-600 dark:text-amber-500">

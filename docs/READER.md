@@ -576,6 +576,28 @@ channel 绑定 + ChannelData 回环，`relayed_addr()` 有值、offer 里出现 
 **仍未做的**：中继带宽配额、`XOR-PEER-ADDRESS` 白名单以外的权限刷新策略
 （现在靠 `refresh` 顺带续 permission）。
 
+## 多对端（`swap.max_peers`）
+
+`max_peers` 从第一天就在配置里，但此前只被状态机用来挡「房间满」，实际永远只有
+一条连接——**配置在说谎**。现在 `SwapRuntime.peers: Vec<SwapPeer>`，每个对端一份
+`Peer` + 一份 `FrameAssembler`。
+
+```toml
+[swap]
+max_peers = 4              # 1..=64，超了 swap/offer 与 swap/answer 报 RoomFull
+```
+
+三个必须按对端分开的东西：
+
+| 东西 | 不分开会怎样 |
+| --- | --- |
+| `FrameAssembler` | 两个对端各发半页时，后到的 `Page` 头覆盖前一个的 target，收完整页就落到错的书/页号上。**这类 bug 单对端永远测不到** |
+| 排队队列 | `deferred` 的元素是 `(对端 id, 书, 页)`：限速挡下的是「谁要的那一页」，只记书/页会导致解禁后发给错的连接 |
+| 日志 | 每行带 `[对端 id]` 前缀。多对端时「谁发来的」是排障第一问 |
+
+`swap/finish` 挑的是 `peers.last_mut()`（刚发出 offer 的那个），不能用「优先已连上的」
+策略——握手完成前没有任何对端是 connected，那样会挑到上一个已经连好的会话。
+
 ## 导入路径不再写死（`GET /api/reader/env`）
 
 界面上「CBZ 路径，例如 `/home/me/漫画/海贼王 第01卷.cbz`」这句在 Android 上是错的：
