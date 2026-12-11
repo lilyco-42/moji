@@ -148,6 +148,17 @@ impl ReaderState {
         self
     }
 
+    /// 覆盖换页 socket 的绑定地址与信令服务器。
+    ///
+    /// 存在的理由只有一个：**端到端测试**。默认配置是 `swap.bind = 127.0.0.1:0`
+    /// （随机端口，用来跑真机上的单个实例），而两个实例跑在同一台机器上时必须各绑
+    /// 一个固定端口，否则谁也不知道对方在哪。STUN/TURN 同理，测试里都指向本地假服务器。
+    #[cfg(feature = "p2p")]
+    pub fn with_swap_net(mut self, net: crate::SwapNet) -> Self {
+        self.swap_net = net;
+        self
+    }
+
     /// 这本书的源文件（CBZ）。没有 sqlite 就没有源文件概念，一律 None。
     fn source_path(&self, book: &Id) -> Result<Option<PathBuf>, ReaderError> {
         #[cfg(feature = "sqlite")]
@@ -1300,7 +1311,11 @@ impl ReaderState {
                     }
                     crate::p2p::P2pEvent::Binary(bytes) => {
                         if let Some((mime, page)) = slot.assembler.push(None, Some(&bytes)) {
-                            self.accept_page_bytes(&mime, &page, &peer_id);
+                            // 目标必须从**同一个** `slot` 取：`self.swap.peers` 在本轮
+                            // 已被 `mem::take` 成空表，`accept_page_bytes` 若去那里找
+                            // 「发来页的对端」，永远找不到，每页都会被当成「没有 Page 头」。
+                            let target = slot.assembler.take_target();
+                            self.accept_page(target, &mime, &page, &peer_id);
                         }
                     }
                 }
@@ -1364,16 +1379,9 @@ impl ReaderState {
                 still_deferred.push((peer_id, book, page));
                 continue;
             }
-            // 分两段借用：先取到 `&mut Peer`，再调 `self` 上的读页逻辑。
-            // 直接 `self.serve_one(&mut peers[idx].peer, ..)` 会让借用检查器认为
-            // `peers` 被 `self` 借走了。
-            let mut taken = std::mem::replace(
-                &mut peers[idx].peer,
-                crate::p2p::Peer::new(&self.swap_net.bind)
-                    .expect("临时占位 peer：bind 已在启动时校验过"),
-            );
-            let result = self.serve_one(&mut taken, &book, page);
-            peers[idx].peer = taken;
+            // `peers` 已经在函数开头被 `mem::take` 出来，不再从 `self` 借；
+            // `serve_one` 要的是 `&self`，两者互不冲突，直接传就行。
+            let result = self.serve_one(&mut peers[idx].peer, &book, page);
             match result {
                 Ok(sent) => {
                     self.swap.served += 1;
@@ -1504,8 +1512,15 @@ impl ReaderState {
     ///
     /// peer 由调用方传进来：`pump_swap` 已经把 peer 从 `self.swap` 里取出来了，
     /// 这里再去 `self.swap.peer` 找只会找到 `None`。
+    /// 发送一页（`&self`：读页是只读操作，改对端状态的是传进来的 `peer`）。
+    ///
+    /// 曾经是 `&mut self`，于是调用方为了绕开借用冲突，每次发送都要
+    /// `Peer::new(bind)` 造一个**临时对端**塞进 `mem::replace` 的占位里——
+    /// 而 `Peer::new` 会真的绑 socket。`bind` 是固定端口时，第二次发送就
+    /// `Address already in use`：一个用配置里的固定端口跑起来的实例，
+    /// **只能成功发一页**。端到端测试第一次跑就撞上了这个。
     fn serve_one(
-        &mut self,
+        &self,
         peer: &mut crate::p2p::Peer,
         book: &str,
         page: u32,
@@ -1552,15 +1567,17 @@ impl ReaderState {
     }
 
     /// 收到一页：落盘 + 记账（离线能读，账本也算得对）。
-    fn accept_page_bytes(&mut self, mime: &str, bytes: &[u8], from: &str) {
-        // 书与页号来自紧邻的那条 `Page` 头，**这个对端**的组装器已经把 mime 记下了。
-        // 多对端时按对端取 target 是关键：共用一个组装器会让 A 的页头配 B 的字节。
-        let target = self
-            .swap
-            .peers
-            .iter_mut()
-            .find(|p| p.id == from)
-            .and_then(|p| p.assembler.take_target());
+    ///
+    /// `target` 由调用方从**发出这条事件的组装器**上取下来传进来，不在这里按
+    /// `from` 去 `self.swap.peers` 里找——`pump_swap` 期间那张表是空的是被
+    /// `mem::take` 走的（见该函数），按 id 找必然落空。
+    fn accept_page(
+        &mut self,
+        target: Option<crate::p2p::PageTarget>,
+        mime: &str,
+        bytes: &[u8],
+        from: &str,
+    ) {
         let Some(target) = target else {
             self.swap
                 .log
@@ -2612,6 +2629,190 @@ mod tests {
             zw.write_all(format!("P{i}").as_bytes()).expect("write");
         }
         zw.finish().expect("finish");
+    }
+
+    /// 端到端：两个**真实**实例（各自独立 socket、独立库目录）走完整条换页链路。
+    ///
+    /// 之前的换页测试全是单测——握手、限速、配额、RELEASE、后台驱动都没在真实 socket 上
+    /// 跑过一次。这条把两端都起起来：A 出 offer、B 吃下换出 answer、A 吃下 answer，
+    /// 然后 A 要一页，B 把字节发回来，A 落盘。
+    ///
+    /// 两端各绑一个固定回环端口：默认的 `127.0.0.1:0` 是给「单实例跑真机」用的，
+    /// 两个实例同时存在时必须有确定地址，否则谁也不知道对方在哪。
+    #[cfg(feature = "p2p")]
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn two_instances_complete_a_real_handshake_and_swap_a_page() {
+        fn net(bind: &str) -> crate::SwapNet {
+            crate::SwapNet {
+                bind: bind.to_string(),
+                stun: Vec::new(),
+                turn: Vec::new(),
+                warned: Vec::new(),
+            }
+        }
+
+        // 两个实例：A 是发起方（没有书），B 是被要页的一方（有书）
+        let home_a = tmp_home("e2e-a");
+        let home_b = tmp_home("e2e-b");
+        let cbz = cbz_fixture(&home_b);
+        let st_a = Arc::new(RwLock::new(
+            state_with_store(&home_a).with_swap_net(net("127.0.0.1:47311")),
+        ));
+        let st_b = Arc::new(RwLock::new(
+            state_with_store(&home_b).with_swap_net(net("127.0.0.1:47312")),
+        ));
+        let app_a = router(Arc::clone(&st_a));
+        let app_b = router(Arc::clone(&st_b));
+
+        // B 先导入书
+        let (s, body) = call(
+            &app_b,
+            json_req(
+                "POST",
+                "/api/reader/import",
+                &format!(r#"{{"path":"{}"}}"#, cbz.display()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let book = serde_json::from_str::<serde_json::Value>(&body).expect("json")["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        // A: offer
+        let (s, offer) = call(&app_a, json_req("POST", "/api/reader/swap/offer", "{}")).await;
+        assert_eq!(s, StatusCode::OK, "offer 失败：{offer}");
+        let offer_sdp = serde_json::from_str::<serde_json::Value>(&offer).expect("json")["sdp"]
+            .as_str()
+            .expect("sdp")
+            .to_string();
+
+        // B: answer
+        let (s, answer) = call(
+            &app_b,
+            json_req(
+                "POST",
+                "/api/reader/swap/answer",
+                &serde_json::json!({ "sdp": offer_sdp }).to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "answer 失败：{answer}");
+        let answer_sdp = serde_json::from_str::<serde_json::Value>(&answer).expect("json")["sdp"]
+            .as_str()
+            .expect("sdp")
+            .to_string();
+
+        // A: finish
+        let (s, _) = call(
+            &app_a,
+            json_req(
+                "POST",
+                "/api/reader/swap/finish",
+                &serde_json::json!({ "sdp": answer_sdp }).to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        // 两边一起 pump，直到 DTLS/SCTP 都握上（回环上通常几个来回就够）
+        let mut connected = false;
+        for _ in 0..40 {
+            for app in [&app_a, &app_b] {
+                let _ = call(
+                    app,
+                    Request::get("/api/reader/swap/state")
+                        .body(Body::empty())
+                        .expect("req"),
+                )
+                .await;
+            }
+            let (_, body) = call(
+                &app_a,
+                Request::get("/api/reader/swap/state")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await;
+            // 等的是**通道**而不是 `connected`：`Connected` 只代表 ICE/DTLS 通了，
+            // SCTP 数据通道还要再握一次；通道没开时发任何消息都是「通道已关闭」。
+            if body.contains("\"channel\":true") {
+                connected = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            connected,
+            "通道没打开：A={} B={}",
+            dump_swap_log(&st_a).await,
+            dump_swap_log(&st_b).await
+        );
+
+        // A 向 B 要第 2 页
+        let (s, want_body) = call(
+            &app_a,
+            json_req(
+                "POST",
+                "/api/reader/swap/want",
+                &serde_json::json!({ "book": book, "page": 2 }).to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(
+            s,
+            StatusCode::OK,
+            "want 失败：{want_body} / A={}",
+            dump_swap_log(&st_a).await
+        );
+
+        // 反复 pump 两边，等 A 收到页
+        let mut got = false;
+        for _ in 0..60 {
+            for app in [&app_a, &app_b] {
+                let _ = call(
+                    app,
+                    Request::get("/api/reader/swap/state")
+                        .body(Body::empty())
+                        .expect("req"),
+                )
+                .await;
+            }
+            // 看的是 A 的**收件箱**（`inbox` 里记着 book/page/mime/bytes/from），
+            // 不是整段 JSON 里有没有 "P002.png"——页名是 A 落盘时按 mime 起的，
+            // 对端根本不知道这个字符串，用它在 A 的状态里找永远找不到。
+            let a = st_a.read().await;
+            if a.swap.inbox.iter().any(|it| it.page == 2) {
+                got = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            got,
+            "没收到页：A={} B={}",
+            dump_swap_log(&st_a).await,
+            dump_swap_log(&st_b).await
+        );
+
+        // 落盘确认：A 的缓存里真的有了这一页
+        let a = st_a.read().await;
+        let hit = find_cached(
+            a.home.as_ref().expect("home"),
+            &Id::new(book).expect("id"),
+            2,
+        );
+        assert!(hit.is_some(), "页没落盘：{}", dump_swap_log(&st_a).await);
+        let bytes = std::fs::read(hit.expect("路径")).expect("读缓存");
+        assert_eq!(bytes, b"P002.png", "字节要和源页一致");
+    }
+
+    #[cfg(feature = "p2p")]
+    async fn dump_swap_log(st: &Arc<RwLock<ReaderState>>) -> String {
+        let g = st.read().await;
+        g.swap.log.join(" | ")
     }
 
     /// 换页发送必须优先吃缓存：同一本书在本机读过，缓存里就是原页字节。
