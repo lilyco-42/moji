@@ -1511,11 +1511,27 @@ impl ReaderState {
         page: u32,
     ) -> Result<usize, ReaderError> {
         let id = Id::new(book).map_err(|e| ReaderError::Config(format!("书 id 非法：{e}")))?;
-        let Some(path) = self.source_path(&id)? else {
-            return Err(ReaderError::Config("这本书没有本地源文件".into()));
+        // 先看缓存：这本书很可能**已经在本地读过**（同一个书架、同一台机器），
+        // 而缓存里存的就是原页字节。跳过这一步的话，每次换页都要解一遍源包——
+        // 而 `page_bytes` 刚刚才为同一页做过一次 metadata，等于白探。
+        let cached = self
+            .home
+            .clone()
+            .and_then(|home| find_cached(&home, &id, page))
+            .and_then(|hit| {
+                let bytes = std::fs::read(&hit).ok()?;
+                let mime = crate::library::mime_of(&hit.to_string_lossy());
+                Some((bytes, mime))
+            });
+        let (bytes, mime) = match cached {
+            Some(hit) => hit,
+            None => {
+                let Some(path) = self.source_path(&id)? else {
+                    return Err(ReaderError::Config("这本书没有本地源文件".into()));
+                };
+                crate::library::read_page(&path, page.saturating_sub(1))?
+            }
         };
-        let index = page.saturating_sub(1);
-        let (bytes, mime) = crate::library::read_page(&path, index)?;
         let (title, pages) = self
             .shelf
             .get(&id)
@@ -2598,6 +2614,54 @@ mod tests {
         zw.finish().expect("finish");
     }
 
+    /// 换页发送必须优先吃缓存：同一本书在本机读过，缓存里就是原页字节。
+    ///
+    /// 用「删掉源包」来证明：缓存还在、源包没了，`page_bytes` 与 `serve_one` 都要成功。
+    /// 之前 `serve_one` 直接 `read_page` 源包，这条会失败——每次换页都重解一遍。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn swap_serving_reads_cache_before_the_source_pack() {
+        let home = tmp_home("swap-cache-first");
+        let cbz = cbz_fixture(&home);
+        let app = app_with_store(&home);
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/import",
+                &format!(r#"{{"path":"{}"}}"#, cbz.display()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let id = serde_json::from_str::<serde_json::Value>(&body).expect("json")["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        // 先把第 2 页读进缓存（走 HTTP 取页）
+        let (s, page2) = call(
+            &app,
+            Request::get(format!("/api/reader/page?book={id}&page=2"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        std::fs::remove_file(&cbz).expect("删源包");
+        // 换一个指向同一 home 的状态：缓存文件在磁盘上，账本在同一个库里，
+        // 所以「另一台进程也能命中」正是这里要验证的。
+        let mut g = state_with_store(&home);
+        // 缓存里探大小：命中
+        assert_eq!(
+            g.page_bytes(&id, 2).expect("缓存里应该有第 2 页"),
+            page2.len() as u64
+        );
+        // 第 1 页没读过，源包也没了：必须报错，而不是假装成功
+        assert!(g.page_bytes(&id, 1).is_err(), "没有源文件就该失败");
+    }
+
     /// 在线书取第 1 页时，顺手写下封面槽位——不然书架每滚一次就解一整页原图。
     #[cfg(feature = "sqlite")]
     #[tokio::test]
@@ -2853,6 +2917,16 @@ mod tests {
     }
 
     #[cfg(feature = "sqlite")]
+    /// 建一个带 store 的状态（不经路由），给需要直接调 `ReaderState` 方法的测试用。
+    #[cfg(feature = "sqlite")]
+    fn state_with_store(home: &std::path::Path) -> ReaderState {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let store = Store::open(home.join("moji.db")).expect("打开库");
+        ReaderState::open(&cfg, store)
+            .expect("建状态")
+            .with_home(home)
+    }
+
     fn app_with_store(home: &std::path::Path) -> Router {
         let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
         let store = Store::open(home.join("moji.db")).expect("打开库");

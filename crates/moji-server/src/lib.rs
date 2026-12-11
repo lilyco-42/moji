@@ -98,7 +98,14 @@ fn spawn_idle_driver(reader: Arc<RwLock<ReaderState>>) {
             if reader.read().await.swap.is_empty() {
                 continue;
             }
-            // 这里持写锁的时间 = 一次 `pump_swap`，和一次前端轮询等价，不会长期挡住请求。
+            // 持写锁的时间 = 一次 `pump_swap`。它和前端轮询走同一条路，而前端轮询
+            // 也是持写锁的——所以这里的开销不会比「用户自己在用」更大。
+            //
+            // 试过把 `pump_swap` 拆成「锁内取队列、锁外读页」：`peers` 里的 `Peer` 全是
+            // 可变借用，拆到锁外就要 `Arc<Mutex<Peer>>`，而 `pump_swap` 每轮都要逐个
+            // `drive()` 全部对端，逐对端加锁反而把一次长持锁换成 N 次短持锁加 N 次锁竞争，
+            // 净收益为负。真正该减的是锁内的同步 I/O——那部分已经在 `serve_one` 里
+            // 改成先读缓存（见该函数注释），不再每页解一次源包。
             reader.write().await.pump_if_idle(IDLE_AFTER);
         }
     });
