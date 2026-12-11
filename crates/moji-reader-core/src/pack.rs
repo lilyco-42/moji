@@ -42,6 +42,15 @@ pub struct Manifest {
     pub book: Book,
     /// 页号（1 基）→ 包内路径。缺页的号不会出现在这里。
     pub pages: BTreeMap<u32, String>,
+    /// 封面（第 1 页的副本）在包内的路径。
+    ///
+    /// 为什么要单独存一份：书架卡片只显示一张缩略图，但它拉的是 `GET /api/reader/page?page=1`
+    /// ——整页原图。一本 20 页的卷，光是翻书架就把第 1 页解了 N 次。包里带一份，导入后
+    /// 封面请求直接命中缓存，连源包都不用打开。
+    ///
+    /// 老包里没有这个字段（`#[serde(default)]`），读端退回「用第 1 页」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover: Option<String>,
     /// 生成时间（unix 秒）
     pub created_at: i64,
     /// 生成者版本，出问题时好定位
@@ -82,6 +91,7 @@ pub fn write_pack(
         format: PACK_FORMAT,
         book: book.clone(),
         pages: BTreeMap::new(),
+        cover: None,
         created_at,
         generator: format!("moji {}", env!("CARGO_PKG_VERSION")),
     };
@@ -91,6 +101,13 @@ pub fn write_pack(
         let entry = format!("{PAGES_DIR}/{page:05}.{}", library::ext_for_mime(&mime));
         manifest.pages.insert(page, entry.clone());
         collected.push((page, entry, bytes));
+    }
+
+    // 封面复用第 1 页的字节，不额外读一次源：第 1 页通常在导出范围里
+    // （`export_pack` 默认导全部已缓存页，缺页才少）。不在范围里就不写封面，
+    // 读端退回「现取第 1 页」——宁可没有封面，也不要为了一张缩略图去开源包。
+    if let Some((_, entry, _)) = collected.iter().find(|(page, _, _)| *page == 1) {
+        manifest.cover = Some(entry.clone());
     }
 
     let opts = zip::write::SimpleFileOptions::default()
@@ -182,6 +199,22 @@ pub fn extract_to_cache(
         .map_err(|e| ReaderError::Io(format!("不是有效的 moji.pack：{e}")))?;
 
     let mut written: Vec<(u32, u64)> = Vec::new();
+    // 封面先落：`page == 0` 是封面槽位（`library::page_cache_path` 接受 0 页码，
+    // 目录名是 `0.jpg` 之类，不会和 1 基的真实页冲突）。写失败不算导入失败——
+    // 封面没有也能用，只是书架会去解第 1 页。
+    if let Some(entry) = &manifest.cover {
+        if let Ok(mut src) = zip.by_name(entry) {
+            let mut buf = Vec::new();
+            if src.read_to_end(&mut buf).is_ok() {
+                let ext = library::ext_for_mime(library::mime_of(entry));
+                let target = library::page_cache_path(home, manifest.book.id.as_str(), 0, ext);
+                if let Some(dir) = target.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(&target, &buf);
+            }
+        }
+    }
     for (&page, entry) in &manifest.pages {
         if page == 0 || page > manifest.book.pages {
             // 清单撒谎：页号越界就跳过，不要写到缓存里让后面的读取错位

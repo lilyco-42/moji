@@ -166,6 +166,11 @@ pub struct Peer {
     reflexive: Vec<SocketAddr>,
     /// TURN 分配（relay 候选）。`None` = 没配或分配失败，此时只能靠 host/srflx 直连。
     relay: Option<TurnClient>,
+    /// 中继候选的地址，用来在 [`release_relay`](Self::release_relay) 时把它从 str0m 里撤掉。
+    ///
+    /// 不撤的后果：分配已经没了，候选还在，str0m 会继续拿它打洞——打不通又不会报错，
+    /// 只是把本可以直连的会话拖慢。
+    relay_candidate: Option<SocketAddr>,
     /// 中继路径要用的对端地址：解析完 SDP 才有，建连前一直是 `None`。
     ///
     /// 中继是**双向**的：自己发给对端要 `wrap` 成 ChannelData 发往 TURN 服务器，
@@ -232,6 +237,7 @@ impl Peer {
             max_frame: DEFAULT_MAX_FRAME,
             reflexive: Vec::new(),
             relay: None,
+            relay_candidate: None,
             relay_peer: None,
         })
     }
@@ -293,6 +299,7 @@ impl Peer {
             return Err(ReaderError::Config(format!("P2P 中继候选被拒：{relayed}")));
         }
         self.relay = Some(client);
+        self.relay_candidate = Some(relayed);
         Ok(relayed)
     }
 
@@ -323,6 +330,37 @@ impl Peer {
     /// 已分配的中继地址（没分配就是 `None`）。
     pub fn relayed_addr(&self) -> Option<SocketAddr> {
         self.relay.as_ref().map(|c| c.relayed)
+    }
+
+    /// 测试用：假装已经分配过一个中继。
+    ///
+    /// 真分配要一台 TURN 服务器，单测里没有；但「取走 → 归还 → 记账 → 日志」这条
+    /// 路径与服务器无关，值得单独钉住——它正是上一轮漏掉的那一环。
+    #[doc(hidden)]
+    pub fn set_relay_for_test(&mut self, relayed: SocketAddr) {
+        self.relay_candidate = Some(relayed);
+        self.relay = Some(TurnClient::for_test(relayed));
+    }
+
+    /// 主动把中继分配还回去，返回释放掉的地址（本来就没有中继时返回 `None`）。
+    ///
+    /// 为什么不能只等租约到期：TURN 的分配在服务器侧一直占着配额，最长 600 秒。
+    /// 公共 TURN 服务的配额是**按 IP + 用户名**算的（典型 4~16 个），一个被清理的
+    /// 对端不还，后面就有别人分不到——本地账本已经释放了，服务器账本还没释放，
+    /// 两本账不同步，症状是「本地显示还有空位，但连上就 486」。
+    ///
+    /// 本地候选撤不掉（见下方注释），所以只保证本地不再把它当中继用。
+    pub fn release_relay(&mut self) -> Option<SocketAddr> {
+        let client = self.relay.take()?;
+        let relayed = client.relayed;
+        // 候选撤不掉：str0m 0.26 只提供 `add_local_candidate`，没有移除接口，
+        // `ice_restart(keep_local_candidates = false)` 又要一次完整重新协商——为了
+        // 撤一个已经失效的地址而打断正在进行的会话，代价比留着它更大。
+        // 留着它的实际影响：str0m 仍会朝这个地址发连通性检查，全部无应答，
+        // 直连候选照常工作，只是多几个废包。所以这里只清本地记账。
+        self.relay_candidate = None;
+        client.release(&self.socket, RELAY_OP_TIMEOUT);
+        Some(relayed)
     }
 
     /// 已登记的 srflx 候选（排查「为什么跨网连不上」时看这个）。

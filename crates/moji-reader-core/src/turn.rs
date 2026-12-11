@@ -154,6 +154,31 @@ pub struct TurnClient {
 }
 
 impl TurnClient {
+    /// 测试用：造一个指向 `relayed` 的空壳（没有真实服务器、没有凭据）。
+    ///
+    /// `release` 会朝 `server_addr` 发一个必然失败的 Refresh——调用方只看返回值
+    /// 和本地记账，不关心服务器有没有收到，所以空壳足够。
+    #[doc(hidden)]
+    pub fn for_test(relayed: SocketAddr) -> Self {
+        Self {
+            server: TurnServer {
+                host: relayed.ip().to_string(),
+                port: relayed.port(),
+                username: String::new(),
+                password: String::new(),
+            },
+            server_addr: relayed,
+            realm: String::new(),
+            nonce: String::new(),
+            key: Vec::new(),
+            relayed,
+            lifetime: DEFAULT_LIFETIME,
+            last_refresh: Some(std::time::Instant::now()),
+            channels: HashMap::new(),
+            next_channel: 0x4000,
+        }
+    }
+
     /// 在中继服务器上分配一个地址。`socket` 必须和 P2P 用同一个（换了端口就对不上了）。
     pub fn allocate(
         socket: &UdpSocket,

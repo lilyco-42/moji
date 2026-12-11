@@ -792,6 +792,18 @@ async fn get_page(
     let home =
         home.ok_or_else(|| ReaderError::Config("未配置库目录（home），取页无处落盘".into()))?;
 
+    // 封面槽位：离线包导入时顺手写下的第 1 页副本（见 `pack::extract_to_cache`）。
+    // 只在第 1 页查，别的页没有这个槽位；命中就不必打开源包——书架滚动时每次
+    // 都要封面，解一整页原图的代价在这条路径上被彻底绕开。
+    if q.page == 1 {
+        if let Some(hit) = find_cached(&home, &id, 0) {
+            let bytes = std::fs::read(&hit)
+                .map_err(|e| ReaderError::Io(format!("读封面 {} 失败：{e}", hit.display())))?;
+            let mime = library::mime_of(&hit.to_string_lossy());
+            return Ok(bytes_response(bytes, mime));
+        }
+    }
+
     if let Some(hit) = find_cached(&home, &id, q.page) {
         let bytes = std::fs::read(&hit)
             .map_err(|e| ReaderError::Io(format!("读缓存 {} 失败：{e}", hit.display())))?;
@@ -1316,16 +1328,19 @@ impl ReaderState {
             return 0;
         }
         let now = std::time::Instant::now();
-        let mut reaped: Vec<String> = Vec::new();
-        peers.retain(|slot| {
+        let mut reaped: Vec<(String, Option<std::net::SocketAddr>)> = Vec::new();
+        peers.retain_mut(|slot| {
             let idle = now.saturating_duration_since(slot.last_active);
             if !should_reap(idle, self.swap.peer_timeout, slot.peer.is_connected()) {
                 return true;
             }
-            reaped.push(slot.id.clone());
+            // 释放中继**在丢弃之前**做：分配要一个 UDP 往返，得用对端自己的 socket。
+            // 拖到对端被扔掉之后就只能干等服务器侧租约到期（最长 600 秒），
+            // 那段时间配额在服务器上一直占着。
+            reaped.push((slot.id.clone(), slot.peer.release_relay()));
             false
         });
-        for id in &reaped {
+        for (id, relay) in &reaped {
             self.swap.log.push(format!("[{id}] 太久没动静，已清理"));
             // 这个对端排在队里的请求也一并丢掉：它已经不在列表里，
             // 留着只会在下一轮被 `position` 查不到而悄悄消失，不如现在记账。
@@ -1333,11 +1348,19 @@ impl ReaderState {
             // 中继分配跟着对端一起没：不释放的话，配额会被死对端永久占着，
             // 表现和「max_peers 被死会话占满」一模一样，只是更难查（日志里只有 TURN 486）。
             if self.swap.quota.release(id) {
-                self.swap.log.push(format!(
-                    "[{id}] 中继分配已释放（配额 {}/{}）",
-                    self.swap.quota.used(),
-                    self.swap.quota.limit()
-                ));
+                self.swap.log.push(match relay {
+                    Some(addr) => format!(
+                        "[{id}] 中继分配 {addr} 已归还服务器（配额 {}/{}）",
+                        self.swap.quota.used(),
+                        self.swap.quota.limit()
+                    ),
+                    // 没有中继时也记一笔：否则日志里看不出「这个对端本来就没占配额」
+                    None => format!(
+                        "[{id}] 中继分配已释放（配额 {}/{}）",
+                        self.swap.quota.used(),
+                        self.swap.quota.limit()
+                    ),
+                });
             }
         }
         reaped.len()
@@ -2562,6 +2585,24 @@ mod tests {
         assert_eq!(ct.as_deref(), Some("image/png"));
         assert_eq!(bytes, b"P002.png", "第 2 页要原样回来");
 
+        // 4b) 封面走包里的副本：删掉第 1 页的缓存，封面仍能取到——
+        // 说明它读的是导入时写下的封面槽位（页码 0），不是现解第 1 页。
+        let cover = crate::library::page_cache_path(&other, &id, 0, "png");
+        assert!(cover.is_file(), "导入时该落下封面：{}", cover.display());
+        for ext in PAGE_EXTS {
+            let _ = std::fs::remove_file(crate::library::page_cache_path(&other, &id, 1, ext));
+        }
+        let (s, ct, bytes) = call_raw(
+            &app2,
+            Request::get(format!("/api/reader/page?book={id}&page=1"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "封面槽位要能顶上");
+        assert_eq!(ct.as_deref(), Some("image/png"));
+        assert_eq!(bytes, b"P001.png", "封面就是第 1 页的字节");
+
         // 5) 书进了书架，页数来自清单
         let (s, body) = call(
             &app2,
@@ -3465,6 +3506,47 @@ mod tests {
         assert!(
             state.swap.log.iter().any(|l| l.contains("中继分配已释放")),
             "释放要留日志：{:?}",
+            state.swap.log
+        );
+    }
+
+    /// 死对端的中继分配要**在丢弃之前**还给服务器。
+    ///
+    /// 这是上一轮留下的缺口：本地配额释放了，服务器侧的分配还占着，要到租约到期
+    /// （最长 600 秒）才回收。公共 TURN 的配额按 IP+用户名算，这段时间里
+    /// 别人就是分不到——本地显示还有空位，实际连上就 486。
+    #[cfg(feature = "p2p")]
+    #[test]
+    fn reaping_a_peer_returns_its_relay_allocation() {
+        let cfg = crate::ReaderConfig::from_toml_str(include_str!("../moji.toml")).expect("配置");
+        let mut state = ReaderState::open(
+            &cfg,
+            #[cfg(feature = "sqlite")]
+            {
+                Store::open(std::env::temp_dir().join("moji-reap-release.db")).expect("打开库")
+            },
+        )
+        .expect("建状态");
+        let bind = state.swap_net.bind.clone();
+        let mut peer = crate::p2p::Peer::new(&bind).expect("对端");
+        // 假装分配过一个中继：这里没有真 TURN 服务器，只验证「取走 + 记账 + 日志」这条路径。
+        peer.set_relay_for_test("127.0.0.1:9".parse().expect("addr"));
+        assert!(peer.relayed_addr().is_some(), "先要有中继地址");
+        state.push_peer(peer).expect("第一位");
+        let id = state.swap.peers[0].id.clone();
+        assert!(state.swap.quota.acquire(&id), "先占一格配额");
+
+        state.swap.peer_timeout = std::time::Duration::from_secs(1);
+        state.swap.peers[0].last_active =
+            std::time::Instant::now() - std::time::Duration::from_secs(5);
+        let mut peers = std::mem::take(&mut state.swap.peers);
+        assert_eq!(state.reap_stale_peers(&mut peers), 1);
+        state.swap.peers = peers;
+        assert_eq!(state.swap.quota.used(), 0, "配额要还回来");
+
+        assert!(
+            state.swap.log.iter().any(|l| l.contains("已归还服务器")),
+            "归还服务器要留日志（区别于「本地已释放」）：{:?}",
             state.swap.log
         );
     }
