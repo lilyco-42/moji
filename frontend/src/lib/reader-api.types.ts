@@ -100,6 +100,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/reader/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 导出离线包 moji.pack */
+        post: operations["export_pack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/reader/import": {
         parameters: {
             query?: never;
@@ -111,6 +128,23 @@ export interface paths {
         put?: never;
         /** 导入 CBZ（扫页数 + 记源路径） */
         post: operations["import_book"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reader/import-pack": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 导入离线包 moji.pack */
+        post: operations["import_pack"];
         delete?: never;
         options?: never;
         head?: never;
@@ -419,6 +453,27 @@ export interface components {
             /** @description `linux` / `windows` / `macos` / `android` / `ios` / `ohos` */
             platform: string;
         };
+        /** @description 导出结果：包在哪、多大、装了几页。 */
+        ExportPackBody: {
+            /**
+             * Format: int32
+             * @description 全书页数，前端据此提示「只导出了 N/M 页」
+             */
+            book_pages: number;
+            /** Format: int64 */
+            bytes: number;
+            /** Format: int32 */
+            pages: number;
+            path: string;
+        };
+        /** @description 导出离线包请求。 */
+        ExportPackReq: {
+            book: string;
+            /** @description 导出到哪个目录（不存在就建）。缺省为 `<home>/packs` */
+            dir?: string | null;
+            /** @description 只导出这些页（1 基）。缺省导出全书 */
+            pages?: number[] | null;
+        };
         /** @description 资源 id（书籍 / 分享 / 房间号共用一套字符集）。 */
         Id: string;
         ImportBatchBody: {
@@ -433,6 +488,30 @@ export interface components {
         ImportOutcome: {
             book?: null | components["schemas"]["Book"];
             error?: string | null;
+            path: string;
+        };
+        /** @description 导入结果：书进了书架，页进了缓存。 */
+        ImportPackBody: {
+            book: components["schemas"]["Book"];
+            /**
+             * Format: int64
+             * @description 落盘字节合计
+             */
+            bytes: number;
+            /**
+             * Format: int32
+             * @description 清单里声称的页数，和 `pages` 不等就说明包不完整
+             */
+            declared: number;
+            /**
+             * Format: int32
+             * @description 真正落到缓存的页数（清单里越界的页会被跳过）
+             */
+            pages: number;
+        };
+        /** @description 导入离线包请求。 */
+        ImportPackReq: {
+            /** @description `moji.pack` 的绝对路径 */
             path: string;
         };
         /** @description 导入一个 CBZ：扫出页数、登记书、记住源路径。 */
@@ -825,6 +904,37 @@ export interface operations {
             };
         };
     };
+    export_pack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportPackReq"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportPackBody"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
     import_book: {
         parameters: {
             query?: never;
@@ -844,6 +954,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Book"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReaderError"];
+                };
+            };
+        };
+    };
+    import_pack: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportPackReq"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImportPackBody"];
                 };
             };
             400: {

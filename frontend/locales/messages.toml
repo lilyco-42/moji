@@ -1703,6 +1703,11 @@ zh = "已导入《{title}》，共 {pages} 页"
 en = "Imported {title} ({pages} pages)"
 
 [[message]]
+key = "moji.importedOffline"
+zh = "已导入《{title}》：{pages} 页离线可读"
+en = "Imported “{title}”: {pages} pages readable offline"
+
+[[message]]
 key = "moji.search"
 zh = "搜书名…"
 en = "Search titles…"
@@ -1861,6 +1866,41 @@ en = "New title for “{title}” (regroups by the new name)"
 key = "moji.renamed"
 zh = "已改名为《{title}》"
 en = "Renamed to “{title}”"
+
+[[message]]
+key = "moji.exportPack"
+zh = "导出离线包"
+en = "Export offline pack"
+
+[[message]]
+key = "moji.exportPackHint"
+zh = "把《{title}》打成一个 .moji.pack 文件，发给别人或存到 U 盘"
+en = "Packs “{title}” into one .moji.pack file you can hand over or copy to a stick"
+
+[[message]]
+key = "moji.exported"
+zh = "已导出 {pages} 页，共 {bytes}"
+en = "Exported {pages} pages, {bytes} total"
+
+[[message]]
+key = "moji.exportPartial"
+zh = "只导出了 {pages}/{total} 页（其余页既没缓存也没有源文件）"
+en = "Only {pages}/{total} pages exported (the rest are neither cached nor in the source)"
+
+[[message]]
+key = "moji.importPack"
+zh = "导入离线包"
+en = "Import offline pack"
+
+[[message]]
+key = "moji.importPackPrompt"
+zh = "moji.pack 的绝对路径"
+en = "Absolute path of the .moji.pack"
+
+[[message]]
+key = "moji.importedShort"
+zh = "包不完整：清单说 {declared} 页，只解出 {pages} 页"
+en = "Incomplete pack: manifest says {declared} pages, only {pages} extracted"
 
 [[message]]
 key = "moji.bookmark"

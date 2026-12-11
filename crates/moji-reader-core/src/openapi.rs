@@ -15,14 +15,14 @@ use utoipa::OpenApi;
     info(
         title = "moji reader API",
         version = env!("CARGO_PKG_VERSION"),
-        description = "本机 HTTP 接口：书架 / 进度 / 离线缓存账本 / CBZ 取页 / OPDS / P2P 换页。\
+        description = "本机 HTTP 接口：书架 / 进度 / 离线缓存账本 / CBZ 取页 / 离线包 / OPDS / P2P 换页。\
                        Electron 壳与 Android WebView 壳共用同一份契约。"
     ),
     tags(
         (name = "shelf", description = "书架与书元数据"),
         (name = "progress", description = "阅读进度"),
         (name = "cache", description = "离线缓存账本（LRU 记账，不碰文件）"),
-        (name = "library", description = "CBZ 源文件与 OPDS 目录"),
+        (name = "library", description = "CBZ/CBR 源文件、离线包与 OPDS 目录"),
         (name = "swap", description = "P2P 换页（WebRTC DataChannel，手动信令）")
     ),
     paths(
@@ -42,6 +42,8 @@ use utoipa::OpenApi;
         crate::http::put_bookmark,
         crate::http::delete_bookmark,
         crate::http::get_page,
+        crate::http::export_pack,
+        crate::http::import_pack,
         crate::http::get_env,
         crate::http::get_opds,
         crate::http::swap_offer,
@@ -76,6 +78,10 @@ use utoipa::OpenApi;
         crate::http::BookQuery,
         crate::http::CacheQuery,
         crate::http::ImportReq,
+        crate::http::ExportPackReq,
+        crate::http::ExportPackBody,
+        crate::http::ImportPackReq,
+        crate::http::ImportPackBody,
         crate::http::PageQuery,
         crate::http::SwapSdp,
         crate::http::SwapWant,
@@ -133,6 +139,8 @@ mod tests {
             "/api/reader/bookmarks",
             "/api/reader/bookmarks/{book}/{page}",
             "/api/reader/page",
+            "/api/reader/export",
+            "/api/reader/import-pack",
             "/opds",
             "/api/reader/swap/offer",
             "/api/reader/swap/answer",

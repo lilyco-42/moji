@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "moji reader API",
-    "description": "本机 HTTP 接口：书架 / 进度 / 离线缓存账本 / CBZ 取页 / OPDS / P2P 换页。Electron 壳与 Android WebView 壳共用同一份契约。",
+    "description": "本机 HTTP 接口：书架 / 进度 / 离线缓存账本 / CBZ 取页 / 离线包 / OPDS / P2P 换页。Electron 壳与 Android WebView 壳共用同一份契约。",
     "license": {
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
@@ -322,6 +322,47 @@
         }
       }
     },
+    "/api/reader/export": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "导出离线包 moji.pack",
+        "operationId": "export_pack",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportPackReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportPackBody"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaderError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reader/import": {
       "post": {
         "tags": [
@@ -346,6 +387,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Book"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReaderError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reader/import-pack": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "summary": "导入离线包 moji.pack",
+        "operationId": "import_pack",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportPackReq"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportPackBody"
                 }
               }
             }
@@ -1058,6 +1140,69 @@
           }
         }
       },
+      "ExportPackBody": {
+        "type": "object",
+        "description": "导出结果：包在哪、多大、装了几页。",
+        "required": [
+          "path",
+          "bytes",
+          "pages",
+          "book_pages"
+        ],
+        "properties": {
+          "book_pages": {
+            "type": "integer",
+            "format": "int32",
+            "description": "全书页数，前端据此提示「只导出了 N/M 页」",
+            "minimum": 0
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "pages": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "ExportPackReq": {
+        "type": "object",
+        "description": "导出离线包请求。",
+        "required": [
+          "book"
+        ],
+        "properties": {
+          "book": {
+            "type": "string"
+          },
+          "dir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "导出到哪个目录（不存在就建）。缺省为 `<home>/packs`"
+          },
+          "pages": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "description": "只导出这些页（1 基）。缺省导出全书"
+          }
+        },
+        "additionalProperties": false
+      },
       "Id": {
         "type": "string",
         "description": "资源 id（书籍 / 分享 / 房间号共用一套字符集）。"
@@ -1120,6 +1265,53 @@
             "type": "string"
           }
         }
+      },
+      "ImportPackBody": {
+        "type": "object",
+        "description": "导入结果：书进了书架，页进了缓存。",
+        "required": [
+          "book",
+          "pages",
+          "bytes",
+          "declared"
+        ],
+        "properties": {
+          "book": {
+            "$ref": "#/components/schemas/Book"
+          },
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "落盘字节合计",
+            "minimum": 0
+          },
+          "declared": {
+            "type": "integer",
+            "format": "int32",
+            "description": "清单里声称的页数，和 `pages` 不等就说明包不完整",
+            "minimum": 0
+          },
+          "pages": {
+            "type": "integer",
+            "format": "int32",
+            "description": "真正落到缓存的页数（清单里越界的页会被跳过）",
+            "minimum": 0
+          }
+        }
+      },
+      "ImportPackReq": {
+        "type": "object",
+        "description": "导入离线包请求。",
+        "required": [
+          "path"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "`moji.pack` 的绝对路径"
+          }
+        },
+        "additionalProperties": false
       },
       "ImportReq": {
         "type": "object",
@@ -1667,7 +1859,7 @@
     },
     {
       "name": "library",
-      "description": "CBZ 源文件与 OPDS 目录"
+      "description": "CBZ/CBR 源文件、离线包与 OPDS 目录"
     },
     {
       "name": "swap",

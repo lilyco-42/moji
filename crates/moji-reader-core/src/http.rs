@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 use crate::library;
+use crate::pack;
 use crate::{Book, Cache, CacheEntry, Kind, Progress, ReaderError, Shelf};
 use kuake_protocol::Id;
 
@@ -383,17 +384,6 @@ pub struct PageQuery {
 
 /// 认得的扩展名，按常见度排：命中缓存文件时按这个顺序找。
 const PAGE_EXTS: &[&str] = &["jpg", "jpeg", "png", "webp", "gif", "avif", "bmp"];
-
-fn ext_for_mime(mime: &str) -> &'static str {
-    match mime {
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        "image/avif" => "avif",
-        "image/bmp" => "bmp",
-        _ => "jpg",
-    }
-}
 
 /// 缓存目录里找这一页（扩展名未知，逐个试）。
 fn find_cached(home: &FsPath, book: &Id, page: u32) -> Option<PathBuf> {
@@ -797,7 +787,7 @@ async fn get_page(
     })?;
     let (bytes, mime) = library::read_page(&source, q.page - 1)?;
     let size = bytes.len() as u64;
-    let target = library::page_cache_path(&home, id.as_str(), q.page, ext_for_mime(mime));
+    let target = library::page_cache_path(&home, id.as_str(), q.page, library::ext_for_mime(mime));
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)
             .map_err(|e| ReaderError::Io(format!("建缓存目录失败：{e}")))?;
@@ -1367,6 +1357,179 @@ pub async fn swap_state(State(st): State<Shared>) -> Json<SwapStateView> {
     })
 }
 
+// ---------------------------------------------------------------- 离线包
+
+/// 导出离线包请求。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExportPackReq {
+    pub book: String,
+    /// 导出到哪个目录（不存在就建）。缺省为 `<home>/packs`
+    #[serde(default)]
+    pub dir: Option<String>,
+    /// 只导出这些页（1 基）。缺省导出全书
+    #[serde(default)]
+    pub pages: Option<Vec<u32>>,
+}
+
+/// 导出结果：包在哪、多大、装了几页。
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ExportPackBody {
+    pub path: String,
+    pub bytes: u64,
+    pub pages: u32,
+    /// 全书页数，前端据此提示「只导出了 N/M 页」
+    pub book_pages: u32,
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/export", tag = "library",
+    summary = "导出离线包 moji.pack",
+    request_body = ExportPackReq,
+    responses((status = 200, body = ExportPackBody), (status = 400, body = ReaderError))))]
+async fn export_pack(
+    State(st): State<Shared>,
+    Json(req): Json<ExportPackReq>,
+) -> Result<Json<ExportPackBody>, ReaderError> {
+    let id = parse_id(&req.book)?;
+    let (home, source, book) = {
+        let g = st.read().await;
+        let book = g.shelf.get(&id)?.clone();
+        (g.home.clone(), g.source_path(&id)?, book)
+    };
+    let home =
+        home.ok_or_else(|| ReaderError::Config("未配置库目录（home），导出无处落盘".into()))?;
+
+    // 页号：显式给的先排序去重，再逐条查界。越界直接报错而不是悄悄跳过——
+    // 导出的人要的是「这本书」，给了不存在的页说明前端算错了，吞掉只会让包看起来缺页。
+    let mut pages: Vec<u32> = match req.pages {
+        Some(list) => {
+            let mut v = list;
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+        None => (1..=book.pages).collect(),
+    };
+    if pages.is_empty() {
+        return Err(ReaderError::Config(
+            "pages 不能是空数组（要全书就别传）".into(),
+        ));
+    }
+    if let Some(&bad) = pages.iter().find(|&&p| p == 0 || p > book.pages) {
+        return Err(ReaderError::PageOutOfRange {
+            page: bad,
+            pages: book.pages,
+        });
+    }
+    pages.retain(|&p| p > 0 && p <= book.pages);
+
+    let dir = req
+        .dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("packs"));
+    let target = pack::pack_path(&dir, &book);
+
+    // 页来源：缓存命中就读缓存，否则从源包现取（取到的顺手落缓存，和在线读页同一条路）。
+    let mut read_page = |page: u32| -> Result<(Vec<u8>, String), ReaderError> {
+        if let Some(hit) = find_cached(&home, &id, page) {
+            let bytes = std::fs::read(&hit)
+                .map_err(|e| ReaderError::Io(format!("读缓存 {} 失败：{e}", hit.display())))?;
+            return Ok((bytes, library::mime_of(&hit.to_string_lossy()).to_string()));
+        }
+        let source = source.as_ref().ok_or_else(|| {
+            ReaderError::UnknownBook(format!("{} 没有源文件，且第 {page} 页未缓存", id.as_str()))
+        })?;
+        let (bytes, mime) = library::read_page(source, page - 1)?;
+        Ok((bytes, mime.to_string()))
+    };
+
+    let bytes = pack::write_pack(&target, &book, &pages, &mut read_page, now_secs())?;
+    Ok(Json(ExportPackBody {
+        path: target.to_string_lossy().to_string(),
+        bytes,
+        pages: pages.len() as u32,
+        book_pages: book.pages,
+    }))
+}
+
+/// 导入离线包请求。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ImportPackReq {
+    /// `moji.pack` 的绝对路径
+    pub path: String,
+}
+
+/// 导入结果：书进了书架，页进了缓存。
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+pub struct ImportPackBody {
+    pub book: Book,
+    /// 真正落到缓存的页数（清单里越界的页会被跳过）
+    pub pages: u32,
+    /// 落盘字节合计
+    pub bytes: u64,
+    /// 清单里声称的页数，和 `pages` 不等就说明包不完整
+    pub declared: u32,
+}
+
+#[cfg_attr(feature = "openapi", utoipa::path(post, path = "/api/reader/import-pack", tag = "library",
+    summary = "导入离线包 moji.pack",
+    request_body = ImportPackReq,
+    responses((status = 200, body = ImportPackBody), (status = 400, body = ReaderError))))]
+async fn import_pack(
+    State(st): State<Shared>,
+    Json(req): Json<ImportPackReq>,
+) -> Result<Json<ImportPackBody>, ReaderError> {
+    let raw = req.path.trim();
+    if raw.is_empty() {
+        return Err(ReaderError::Config("path 不能为空".into()));
+    }
+    let path = PathBuf::from(raw);
+    let manifest = pack::read_manifest(&path)?;
+
+    let (home, book) = {
+        let g = st.read().await;
+        (g.home.clone(), manifest.book.clone())
+    };
+    let home =
+        home.ok_or_else(|| ReaderError::Config("未配置库目录（home），解包无处落盘".into()))?;
+
+    let written = pack::extract_to_cache(&path, &manifest, &home)?;
+    let bytes: u64 = written.iter().map(|(_, n)| *n).sum();
+
+    // 书进书架：和 import 同一条路，页数用清单里的（缓存里可能只解出一部分页，
+    // 但书的页数决定翻页范围，用解出的页数会让后半本翻不到）。
+    let mut st = st.write().await;
+    st.shelf.add(book.clone());
+    #[cfg(feature = "sqlite")]
+    st.persist()?;
+    // 解出来的页写进缓存账本，否则 LRU 看不见它们，下次淘汰会把刚导进来的页删掉。
+    for (page, size) in &written {
+        st.cache.put(CacheEntry {
+            book: book.id.clone(),
+            page: *page,
+            bytes: *size,
+            last_used: now_secs(),
+        });
+    }
+    #[cfg(feature = "sqlite")]
+    st.persist()?;
+
+    Ok(Json(ImportPackBody {
+        book,
+        pages: written.len() as u32,
+        bytes,
+        declared: manifest.pages.len() as u32,
+    }))
+}
+
 /// 组装路由。
 pub fn router(state: Shared) -> Router {
     let app = Router::new()
@@ -1393,6 +1556,8 @@ pub fn router(state: Shared) -> Router {
             delete(delete_book).patch(rename_book),
         )
         .route("/api/reader/page", get(get_page))
+        .route("/api/reader/export", post(export_pack))
+        .route("/api/reader/import-pack", post(import_pack))
         .route("/opds", get(get_opds));
     // 契约文档：只在 openapi feature 下挂，生产二进制默认不带。
     #[cfg(feature = "openapi")]
@@ -1955,6 +2120,186 @@ mod tests {
             zw.write_all(format!("P{i}").as_bytes()).expect("write");
         }
         zw.finish().expect("finish");
+    }
+
+    // ------------------------------------------------------ 离线包（moji.pack）
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn export_then_import_pack_roundtrips_pages_without_source() {
+        let home = tmp_home("pack-roundtrip");
+        let cbz = cbz_fixture(&home);
+        let app = app_with_store(&home);
+
+        // 1) 先导入源包，拿到后端生成的 id
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/import",
+                &format!(r#"{{"path":"{}"}}"#, cbz.display()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let id: String = serde_json::from_str::<serde_json::Value>(&body).expect("json")["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        // 2) 导出全书到默认目录（<home>/packs）
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/export",
+                &format!(r#"{{"book":"{id}"}}"#),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let exported: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(exported["pages"], 3, "{body}");
+        assert_eq!(exported["book_pages"], 3, "{body}");
+        let pack_path = std::path::PathBuf::from(exported["path"].as_str().expect("path"));
+        assert!(pack_path.is_file(), "包应落盘：{}", pack_path.display());
+        assert_eq!(
+            exported["bytes"].as_u64(),
+            Some(std::fs::metadata(&pack_path).unwrap().len())
+        );
+
+        // 3) 换一台「干净的机器」：新 home，源包也不在
+        let other = tmp_home("pack-import");
+        let app2 = app_with_store(&other);
+        let (s, body) = call(
+            &app2,
+            json_req(
+                "POST",
+                "/api/reader/import-pack",
+                &format!(r#"{{"path":"{}"}}"#, pack_path.display()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let imported: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(
+            imported["book"]["id"].as_str(),
+            Some(id.as_str()),
+            "id 要跟着包走"
+        );
+        assert_eq!(imported["pages"], 3, "{body}");
+        assert_eq!(imported["declared"], 3, "{body}");
+
+        // 4) 没有源文件也能翻页：页已在缓存里
+        let (s, ct, bytes) = call_raw(
+            &app2,
+            Request::get(format!("/api/reader/page?book={id}&page=2"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(ct.as_deref(), Some("image/png"));
+        assert_eq!(bytes, b"P002.png", "第 2 页要原样回来");
+
+        // 5) 书进了书架，页数来自清单
+        let (s, body) = call(
+            &app2,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(body.contains("\"pages\":3"), "{body}");
+        assert!(body.contains("海贼王 第01卷"), "{body}");
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn export_pack_rejects_page_out_of_range_and_partial_export_keeps_manifest_honest() {
+        let home = tmp_home("pack-partial");
+        let cbz = cbz_fixture(&home);
+        let app = app_with_store(&home);
+        let (_, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/import",
+                &format!(r#"{{"path":"{}"}}"#, cbz.display()),
+            ),
+        )
+        .await;
+        let id: String = serde_json::from_str::<serde_json::Value>(&body).expect("json")["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        // 越界页：报错而不是悄悄少导一页
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/export",
+                &format!(r#"{{"book":"{id}","pages":[1,9]}}"#),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body.contains("超出范围"), "越界要说清是第几页：{body}");
+
+        // 只导第 3 页：清单里就只该有这一页，book.pages 仍是 3（书本身没变短）
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/export",
+                &format!(r#"{{"book":"{id}","pages":[3,3]}}"#),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let exported: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(exported["pages"], 1, "重复页号要去重：{body}");
+        assert_eq!(exported["book_pages"], 3, "{body}");
+        let pack_path = std::path::PathBuf::from(exported["path"].as_str().expect("path"));
+
+        let manifest = crate::pack::read_manifest(&pack_path).expect("读清单");
+        assert_eq!(manifest.book.pages, 3);
+        assert_eq!(manifest.pages.len(), 1);
+        assert_eq!(manifest.pages.keys().copied().collect::<Vec<_>>(), vec![3]);
+        assert_eq!(manifest.format, crate::pack::PACK_FORMAT);
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn import_pack_reports_missing_manifest_instead_of_creating_empty_book() {
+        let home = tmp_home("pack-bad");
+        let app = app_with_store(&home);
+        let not_a_pack = home.join("random.moji.pack");
+        std::fs::write(&not_a_pack, b"not a zip").expect("write");
+
+        let (s, body) = call(
+            &app,
+            json_req(
+                "POST",
+                "/api/reader/import-pack",
+                &format!(r#"{{"path":"{}"}}"#, not_a_pack.display()),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(body.contains("moji.pack"), "{body}");
+
+        // 失败不该留下半本书
+        let (_, body) = call(
+            &app,
+            Request::get("/api/reader/shelf")
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert!(!body.contains("random"), "坏包不该进书架：{body}");
     }
 
     #[cfg(feature = "sqlite")]

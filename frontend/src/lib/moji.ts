@@ -29,6 +29,8 @@ export type Bookmark = Schemas["Bookmark"];
 export type ScanEntry = Schemas["ScanEntry"];
 export type ScanBody = Schemas["ScanBody"];
 export type ImportOutcome = Schemas["ImportOutcome"];
+export type ExportPackBody = Schemas["ExportPackBody"];
+export type ImportPackBody = Schemas["ImportPackBody"];
 
 async function readerFetch(path: string, init?: RequestInit): Promise<Response> {
   const send = () =>
@@ -139,6 +141,40 @@ export async function importBatch(paths: string[]): Promise<ImportOutcome[]> {
     }),
   );
   return body.results;
+}
+
+/**
+ * 导出离线包（`moji.pack`）：一个文件就是整本书。
+ *
+ * `pages` 不给就是全书；给了就只导这些页（后端会排序去重，越界直接报错而不是悄悄少导）。
+ */
+export async function exportPack(
+  book: string,
+  opts: { dir?: string; pages?: number[] } = {},
+): Promise<ExportPackBody> {
+  const payload: { book: string; dir?: string; pages?: number[] } = { book };
+  if (opts.dir) payload.dir = opts.dir;
+  if (opts.pages) payload.pages = opts.pages;
+  return jsonOrThrow<ExportPackBody>(
+    await readerFetch("/api/reader/export", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  );
+}
+
+/**
+ * 导入离线包：书进书架，页直接进缓存——导完就能离线翻，不需要源 CBZ。
+ *
+ * `pages` 与 `declared` 不等说明包不完整（清单里有些页在包里找不到）。
+ */
+export async function importPack(path: string): Promise<ImportPackBody> {
+  return jsonOrThrow<ImportPackBody>(
+    await readerFetch("/api/reader/import-pack", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
+  );
 }
 
 /** 某本书的书签（按页升序，后端已排好）。 */

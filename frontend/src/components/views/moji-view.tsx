@@ -8,6 +8,7 @@ import {
   BookmarkX,
   CloudDownload,
   Columns2,
+  Download,
   Expand,
   FlipHorizontal2,
   FolderSearch,
@@ -15,6 +16,7 @@ import {
   Pencil,
   Rows3,
   HardDriveDownload,
+  HardDriveUpload,
   Plus,
   RefreshCw,
   Search,
@@ -46,6 +48,8 @@ import {
   fetchEnv,
   fetchShelf,
   importBatch,
+  exportPack,
+  importPack,
   importCbz,
   renameBook,
   pageUrl,
@@ -234,6 +238,49 @@ export function MojiView() {
     [reload, t],
   );
 
+  /**
+   * 导出离线包：一个文件就是整本书。
+   *
+   * 有页既没缓存、源文件也不在了的时候，后端会报错——这里把它当失败提示，
+   * 而不是「导出成功但缺页」，缺页的包发出去只会让对面以为文件坏了。
+   */
+  const exportPackFor = React.useCallback(
+    async (book: Book) => {
+      try {
+        const res = await exportPack(book.id);
+        toast.success(
+          t("moji.exported", { pages: res.pages, bytes: formatBytes(res.bytes) }),
+        );
+        if (res.pages < res.book_pages) {
+          toast.message(
+            t("moji.exportPartial", { pages: res.pages, total: res.book_pages }),
+          );
+        }
+        // 路径要让用户看得见：导出到哪儿、文件名是什么，只能靠这条
+        window.alert(res.path);
+      } catch (err) {
+        toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+      }
+    },
+    [t],
+  );
+
+  /** 导入离线包：书进书架、页进缓存，导完就能离线翻。 */
+  const importPackWithPrompt = React.useCallback(async () => {
+    const path = window.prompt(t("moji.importPackPrompt"));
+    if (!path || !path.trim()) return;
+    try {
+      const res = await importPack(path.trim());
+      toast.success(t("moji.importedOffline", { title: res.book.title, pages: res.pages }));
+      if (res.pages !== res.declared) {
+        toast.message(t("moji.importedShort", { pages: res.pages, declared: res.declared }));
+      }
+      void reload();
+    } catch (err) {
+      toast.error(t("moji.err", { msg: err instanceof Error ? err.message : String(err) }));
+    }
+  }, [reload, t]);
+
   /** 系列分组：组内按卷号，组间按最近在读；搜索/排序先作用于单本再分组。 */
   const groups = React.useMemo(
     () => groupSeries(visible, shelf?.progress ?? []),
@@ -337,6 +384,14 @@ export function MojiView() {
         t={t}
       />
 
+      {/* 导入离线包：和「加书」并列——一个是造书，一个是把别人造好的书搬进来 */}
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="outline" onClick={() => void importPackWithPrompt()}>
+          <HardDriveUpload className="size-3.5" />
+          {t("moji.importPack")}
+        </Button>
+      </div>
+
       {loading && !shelf ? (
         <div className="grid gap-3 md:grid-cols-2">
           <Skeleton className="h-24 w-full" />
@@ -399,6 +454,7 @@ export function MojiView() {
                       onJump={(p) => openAt(book.id, p)}
                       onRemove={() => void removeBookWithConfirm(book)}
                       onRename={() => void renameWithPrompt(book)}
+                      onExport={() => void exportPackFor(book)}
                       t={t}
                     />
                   );
@@ -421,6 +477,7 @@ export function MojiView() {
             onJump={(p) => openAt(book.id, p)}
             onRemove={() => void removeBookWithConfirm(book)}
             onRename={() => void renameWithPrompt(book)}
+            onExport={() => void exportPackFor(book)}
             t={t}
           />
         ))}
@@ -440,6 +497,7 @@ function BookCard({
   onJump,
   onRemove,
   onRename,
+  onExport,
   t,
 }: {
   book: Book;
@@ -451,6 +509,7 @@ function BookCard({
   onJump: (page: number) => void;
   onRemove: () => void;
   onRename: () => void;
+  onExport: () => void;
   t: (key: string, vars?: Record<string, string | number>) => string;
 }) {
   const percent = book.pages > 0 ? Math.min(100, Math.round((page / book.pages) * 100)) : 0;
@@ -516,6 +575,16 @@ function BookCard({
             ) : null}
           </div>
           <div className="flex items-center justify-end gap-1">
+              <Button
+                size="icon"
+                variant="ghost"
+                className="size-8 text-muted-foreground hover:text-foreground"
+                onClick={onExport}
+                aria-label={t("moji.exportPack")}
+                title={t("moji.exportPackHint", { title: book.title })}
+              >
+                <Download className="size-3.5" />
+              </Button>
               <Button
                 size="icon"
                 variant="ghost"

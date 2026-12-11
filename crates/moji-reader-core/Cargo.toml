@@ -35,10 +35,10 @@ rar-reader = { version = "0.1.0", optional = true }
 
 [features]
 default = []
-http = ["library", "dep:axum", "dep:tokio", "dep:serde_json"]
+http = ["library", "dep:axum", "dep:tokio", "dep:serde_json", "sqlite"]
 # CBZ（zip 容器里的图片序列）：纯 Rust 解压，三端都不需要系统 unzip。
 # `dep:rar-reader` 一起带上：CBZ 与 CBR 是同一层的事，分开开关只会让人配错。
-library = ["dep:zip", "dep:rar-reader"]
+library = ["dep:zip", "dep:rar-reader", "dep:serde_json"]
 # SQLite 落盘（WAL）。bundled 编自带 SQLite，三端都不需要系统装 sqlite3 / NDK 配置。
 sqlite = ["dep:rusqlite", "dep:serde_json"]
 # P2P 直连（WebRTC DataChannel），信令仍走本机 HTTP / kuake:// 深链

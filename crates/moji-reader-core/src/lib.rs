@@ -18,6 +18,9 @@ pub mod store;
 pub mod library;
 #[cfg(feature = "p2p")]
 pub mod p2p;
+/// 离线包 `moji.pack`：把一本书的元数据与页字节打成一个文件。
+#[cfg(feature = "library")]
+pub mod pack;
 /// STUN 公网地址探测（NAT 后的 srflx 候选）。
 #[cfg(feature = "p2p")]
 pub mod stun;
@@ -241,7 +244,9 @@ pub struct SwapNet {
     pub bind: String,
     /// 解析好的 STUN 服务器（`swap.stun_servers`），解析失败的条目被丢掉并记在 `warned` 里
     pub stun: Vec<std::net::SocketAddr>,
-    /// 解析好的 TURN 服务器（`swap.turn_servers`），只做语法解析，DNS 推迟到分配时
+    /// 解析好的 TURN 服务器（`swap.turn_servers`），只做语法解析，DNS 推迟到分配时。
+    /// 只有开了 `p2p` 才有这个字段：不编中继的构建里留个空 Vec 会让调用方以为能分配。
+    #[cfg(feature = "p2p")]
     pub turn: Vec<crate::turn::TurnServer>,
     /// 解析失败/被忽略的服务器原文，启动日志里提示用
     pub warned: Vec<String>,
@@ -262,7 +267,7 @@ impl SwapNet {
             #[cfg(not(feature = "p2p"))]
             warned.push(raw.clone());
         }
-        #[cfg_attr(not(feature = "p2p"), allow(unused_mut))]
+        #[cfg(feature = "p2p")]
         let mut turn = Vec::new();
         for raw in &policy.turn_servers {
             #[cfg(feature = "p2p")]
@@ -283,6 +288,7 @@ impl SwapNet {
                 policy.bind.clone()
             },
             stun,
+            #[cfg(feature = "p2p")]
             turn,
             warned,
         }
@@ -325,7 +331,16 @@ impl ReaderConfig {
                 return Err(ReaderError::Config("swap.turn_servers 里有空字符串".into()));
             }
             // 只校验语法（不查 DNS）：配置里写一个离线也能解析的域名是允许的。
+            #[cfg(feature = "p2p")]
             crate::turn::TurnServer::parse(raw)?;
+            // 没开 p2p 时 turn_servers 仍是合法配置（配置不该因 feature 变非法），
+            // 只做形状检查；真正使用它的代码不在这个构建里。
+            #[cfg(not(feature = "p2p"))]
+            if !raw.contains(':') {
+                return Err(ReaderError::Config(format!(
+                    "swap.turn_servers 里的地址非法：{raw}（应形如 turn.example.com:3478）"
+                )));
+            }
         }
         if !(1024..=256 * 1024).contains(&self.swap.max_frame_bytes) {
             return Err(ReaderError::Config(format!(

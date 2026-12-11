@@ -89,6 +89,19 @@ pub fn mime_of(name: &str) -> &'static str {
     }
 }
 
+/// MIME → 扩展名。认不得就 `jpg`：缓存文件名只用来让读取端猜 MIME，
+/// 猜错最多换一个扩展名重试（`http::find_cached` 会逐个试）。
+pub fn ext_for_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/avif" => "avif",
+        "image/bmp" => "bmp",
+        _ => "jpg",
+    }
+}
+
 fn ext_of(name: &str) -> Option<String> {
     Path::new(name)
         .extension()
