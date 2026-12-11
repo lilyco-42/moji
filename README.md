@@ -1,11 +1,11 @@
 # moji
 
-漫画阅读器。书架、进度、离线可读、P2P 直连换页——**独立的 app**，不依赖 kuake-studio。
+漫画阅读器。书架、进度、离线可读（含离线包 `moji.pack`）、P2P 直连换页——**独立的 app**，不依赖 kuake-studio。
 
 ```
 crates/
   kuake-protocol/   深链协议（kuake://）与 C ABI：桌面/Android/iOS/鸿蒙四个宿主共用
-  moji-reader-core/ 阅读器内核：书架 · 进度 · CBZ/CBR · 缓存淘汰 · OPDS · P2P(WebRTC) · STUN/TURN
+  moji-reader-core/ 阅读器内核：书架 · 进度 · CBZ/CBR · 缓存淘汰 · 离线包 · OPDS · P2P(WebRTC) · STUN/TURN
   moji-server/      本机服务：axum 挂内核路由 + 喂前端静态文件 + 回环令牌闸
 apps/electron/      Electron 壳（Windows / Linux / macOS）
 android/            Android 壳：JNI + 系统 WebView

@@ -75,13 +75,49 @@ Idle ──Answer(Peer)─► Answering ──IceDone─► Connecting
 | STUN 打洞 / TURN 中继 | ✅ srflx 候选 + 中继候选（`swap.turn_servers`），对称 NAT 下也能换页 |
 | Android JNI 薄壳 + WebView | ✅ 模拟器上跑通导入与翻页（APK 可装） |
 | CBR（RAR） | ✅ 纯 Rust `rar-reader`（libarchive 移植，无 C 依赖）；扩展名撒谎时按文件头纠正 |
+| 离线包 `moji.pack` | ✅ 一本书一个文件；导入后不需要源 CBZ 就能翻页（见下） |
 
-## 未做但已经想清楚的两点
+## 离线包 `moji.pack`
 
-1. **离线包格式**：`moji.pack`（zip，内含 `manifest.json` + 加密分卷 + 封面），
-   这样「导出给朋友」就是一个文件，而不是一个目录树；
-2. **交换限速**：WebRTC 默认拥塞控制够用，但要给用户一个「别占满我上行」的开关
-   （`max_bitrate`，桌面默认 8 Mbps）。
+「导出给朋友」应该是一个能发过去的东西，不是一个目录树。所以整本书打成一个 zip：
+
+```text
+manifest.json     格式版本、书的元数据、page → entry 映射、生成时间
+pages/00001.jpg   页字节，扩展名跟着原 MIME
+```
+
+```bash
+# 导出（缺省落 <home>/packs，书名做文件名）
+curl -X POST localhost:8080/api/reader/export -H 'content-type: application/json' \
+  -d '{"book":"onepiece-01"}'
+# → {"path":"…/packs/海贼王 第01卷.moji.pack","bytes":52341221,"pages":18,"book_pages":18}
+
+# 只导一部分（给了不存在的页直接 400，不会悄悄少导）
+curl -X POST localhost:8080/api/reader/export -H 'content-type: application/json' \
+  -d '{"book":"onepiece-01","pages":[1,2,3]}'
+
+# 导入：书进书架、页进缓存
+curl -X POST localhost:8080/api/reader/import-pack -H 'content-type: application/json' \
+  -d '{"path":"/media/usb/海贼王 第01卷.moji.pack"}'
+```
+
+四个设计判断：
+
+1. **不加密**。加密只会让人以为里面有秘密，而它本来就是公开的漫画页；真要私密，
+   传输层（HTTPS / DTLS）已经在做，自制加密只会让「朋友打不开」变成常态。
+2. **页序写进 manifest**，不靠文件名。导出再解压后文件系统顺序、大小写、重名都可能
+   变化，显式记 `page → entry` 才稳。
+3. **导入解出的页直接进缓存**（`library::page_cache_path` 同一套路径规则）。所以
+   `GET /api/reader/page` 不用任何特殊分支就能命中——「离线可读」在实现上就是
+   「缓存里有这些页」。解出的页同时写进缓存账本，否则 LRU 看不见它们，下次淘汰会把
+   刚导进来的页删掉。
+4. **清单撒谎就跳过**：`pages` 里越界的页号不写缓存（写了会让后面读取错位），
+   返回的 `pages` 与 `declared` 不等就说明包不完整，界面据此提示。
+
+## 未做但已经想清楚的一点
+
+**交换限速**：WebRTC 默认拥塞控制够用，但要给用户一个「别占满我上行」的开关
+（`max_bitrate`，桌面默认 8 Mbps）。
 
 ## 落盘（`sqlite` feature）
 
