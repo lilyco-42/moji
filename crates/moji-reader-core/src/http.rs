@@ -836,6 +836,24 @@ async fn get_page(
     std::fs::write(&target, &bytes)
         .map_err(|e| ReaderError::Io(format!("写缓存 {} 失败：{e}", target.display())))?;
 
+    // 第 1 页顺手写成封面槽位（页码 0，`cover: true`）。
+    //
+    // 离线包导入时已经这么做了（`pack::extract_to_cache`），在线书以前没有——于是同一本
+    // 书，打包进来的书架滚一遍只读一张小图，在线导入的要解 N 次整页原图。
+    // 这里多写一份字节（多占一张图的磁盘），换掉的是**每次书架渲染都解一整页**。
+    // 写失败不算取页失败：封面没有也能用，书架退回现解第 1 页。
+    let cover = if q.page == 1 {
+        let target = library::page_cache_path(&home, id.as_str(), 0, library::ext_for_mime(mime));
+        if let Some(dir) = target.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(&target, &bytes)
+            .ok()
+            .map(|()| (size, library::ext_for_mime(mime)))
+    } else {
+        None
+    };
+
     let evicted = {
         let mut g = st.write().await;
         g.cache.put(CacheEntry {
@@ -845,6 +863,15 @@ async fn get_page(
             last_used: now_secs(),
             cover: false,
         });
+        if let Some((cover_bytes, _)) = cover {
+            g.cache.put(CacheEntry {
+                book: id.clone(),
+                page: 0,
+                bytes: cover_bytes,
+                last_used: now_secs(),
+                cover: true,
+            });
+        }
         let plan = g.cache.plan_evict(g.max_bytes);
         g.cache.evict(&plan);
         g.persist()?;
@@ -2569,6 +2596,62 @@ mod tests {
             zw.write_all(format!("P{i}").as_bytes()).expect("write");
         }
         zw.finish().expect("finish");
+    }
+
+    /// 在线书取第 1 页时，顺手写下封面槽位——不然书架每滚一次就解一整页原图。
+    #[cfg(feature = "sqlite")]
+    #[tokio::test]
+    async fn first_page_fetch_also_seeds_the_cover_slot() {
+        let home = tmp_home("online-cover");
+        let cbz = cbz_fixture(&home);
+        let app = app_with_store(&home);
+        let body = json_req(
+            "POST",
+            "/api/reader/import",
+            &format!(r#"{{"path":"{}"}}"#, cbz.display()),
+        );
+        let (s, body) = call(&app, body).await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        // `/api/reader/import` 直接回 `Book`，不是 `{book:{...}}`
+        let id = serde_json::from_str::<serde_json::Value>(&body).expect("json")["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+
+        // 只取第 1 页
+        let (s, first) = call(
+            &app,
+            Request::get(format!("/api/reader/page?book={id}&page=1"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(first, "P001.png");
+
+        // 封面槽位要真的落盘，并且账本里记成 cover
+        let cover = crate::library::page_cache_path(&home, &id, 0, "png");
+        assert!(
+            cover.exists(),
+            "第 1 页取过之后应写下封面：{}",
+            cover.display()
+        );
+        assert_eq!(
+            std::fs::read(&cover).expect("读封面"),
+            first.as_bytes(),
+            "封面内容就是第 1 页"
+        );
+        // 再取第 1 页：走封面槽位，不再开源包。把源包删掉来证明这一点。
+        std::fs::remove_file(&cbz).expect("删源包");
+        let (s, again) = call(
+            &app,
+            Request::get(format!("/api/reader/page?book={id}&page=1"))
+                .body(Body::empty())
+                .expect("req"),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "源包没了，封面槽位要顶上：{again}");
+        assert_eq!(again, "P001.png");
     }
 
     // ------------------------------------------------------ 离线包（moji.pack）
