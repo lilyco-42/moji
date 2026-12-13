@@ -1,0 +1,13 @@
+[package]
+name = "moji-lilyco"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lilyco = { version = "=0.3.1", default-features = false }
+moji-server = { path = "../moji-server" }
+moji-reader-core = { path = "../moji-reader-core", features = ["sqlite"] }
+kuake-protocol = { path = "../kuake-protocol" }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+serde_json = "1"

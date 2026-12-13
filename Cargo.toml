@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/kuake-protocol", "crates/moji-reader-core", "crates/moji-server"]
+members = ["crates/kuake-protocol", "crates/moji-reader-core", "crates/moji-server", "crates/moji-lilyco"]
 # Electron 壳有自己的前端产物，不进 cargo 工作区
 exclude = ["apps/electron"]
 
