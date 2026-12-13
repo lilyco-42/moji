@@ -1,21 +1,39 @@
-//! Lilyco desktop host. Android continues to use the same core through JNI.
+//! Lilyco desktop host with optional native OS WebView (`--features webview`).
+//! Android continues to use the same `moji-reader-core` + `moji-server` through JNI.
 use lilyco::prelude::*;
 use moji_reader_core::{library, store::Store, Book, Kind};
 use std::path::{Path, PathBuf};
 
-/// 墨页 · 本地漫画阅读器
+/// 墨页 · 本地跨平台漫画阅读器
 #[derive(App)]
 #[app(run = "read")]
 struct Reader {
-    /// 导入本机漫画包，留空打开书架
+    /// 导入本机漫画包（CBZ 或图片目录），留空打开书架
     book: Option<PathBuf>,
     /// 仅监听本机回环地址
     #[arg(default = 8787)]
     port: u16,
+    /// 仅启动本地 HTTP 服务，不弹出原生 WebView 窗口
+    #[arg(default = false)]
+    headless: bool,
 }
+
 fn failure(e: impl std::fmt::Display) -> AppError {
     AppError::Runtime(e.to_string())
 }
+
+fn resolve_dist() -> Option<PathBuf> {
+    if let Some(found) = moji_server::default_dist() {
+        return Some(found);
+    }
+    let exe = std::env::current_exe().ok()?;
+    let sibling = exe.parent()?.join("dist");
+    if sibling.join("index.html").is_file() {
+        return Some(sibling);
+    }
+    None
+}
+
 fn import(path: &Path, home: &Path) -> Result<u32, AppError> {
     let path = path.canonicalize().map_err(failure)?;
     let pages = library::scan(&path).map_err(failure)?.len() as u32;
@@ -36,14 +54,101 @@ fn import(path: &Path, home: &Path) -> Result<u32, AppError> {
     db.set_source(&id, &path).map_err(failure)?;
     Ok(pages)
 }
+
+#[cfg(feature = "webview")]
+fn wait_loopback_ready(port: u16) -> Result<(), AppError> {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    for _ in 0..60 {
+        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(50)).is_ok()
+        {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Err(failure(format!("本地阅读服务在 127.0.0.1:{port} 启动超时")))
+}
+
+#[cfg(feature = "webview")]
+fn run_webview_window(port: u16, dist: PathBuf, home: PathBuf) -> Result<(), AppError> {
+    use tao::{
+        dpi::LogicalSize,
+        event::{Event, WindowEvent},
+        event_loop::{ControlFlow, EventLoop},
+        window::WindowBuilder,
+    };
+    use wry::WebViewBuilder;
+
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build();
+        if let Ok(rt) = rt {
+            let _ = rt.block_on(moji_server::serve(moji_server::Options {
+                port,
+                dist,
+                home,
+                token: None,
+            }));
+        }
+    });
+
+    wait_loopback_ready(port)?;
+    let entry = format!("http://127.0.0.1:{port}/");
+    let allowed_prefix = entry.clone();
+
+    let event_loop = EventLoop::new();
+    let window = WindowBuilder::new()
+        .with_title("墨页 · 本地漫画阅读器")
+        .with_inner_size(LogicalSize::new(1200.0, 820.0))
+        .build(&event_loop)
+        .map_err(failure)?;
+
+    let builder = WebViewBuilder::new()
+        .with_url(&entry)
+        .with_navigation_handler(move |url| url.starts_with(&allowed_prefix))
+        .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
+
+    #[cfg(target_os = "linux")]
+    let _webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        let vbox = window
+            .default_vbox()
+            .ok_or_else(|| failure("缺少 GTK 容器"))?;
+        builder.build_gtk(vbox).map_err(failure)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _webview = builder.build(&window).map_err(failure)?;
+
+    event_loop.run(move |event, _, flow| {
+        *flow = ControlFlow::Wait;
+        if let Event::WindowEvent {
+            event: WindowEvent::CloseRequested,
+            ..
+        } = event
+        {
+            *flow = ControlFlow::Exit;
+        }
+    });
+}
+
 fn read(app: &Reader, ctx: &Context) -> Result<serde_json::Value, AppError> {
-    let dist = moji_server::default_dist()
-        .ok_or_else(|| failure("请先构建 frontend/dist 或设置 MOJI_DIST"))?;
+    let dist = resolve_dist().ok_or_else(|| {
+        failure("请先构建 frontend/dist、将 dist/ 放在程序同目录，或设置 MOJI_DIST")
+    })?;
     let home = moji_server::moji_home();
     if let Some(path) = &app.book {
         let pages = import(path, &home)?;
         ctx.tick(1, Some(1), format!("已导入 {pages} 页"));
     }
+
+    #[cfg(feature = "webview")]
+    if !app.headless {
+        run_webview_window(app.port, dist, home)?;
+        return Ok(serde_json::json!({"ok": true}));
+    }
+
+    let _ = app.headless;
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -55,8 +160,9 @@ fn read(app: &Reader, ctx: &Context) -> Result<serde_json::Value, AppError> {
             token: None,
         }))
         .map_err(failure)?;
-    Ok(serde_json::json!({"ok":true}))
+    Ok(serde_json::json!({"ok": true}))
 }
+
 fn main() {
     lilyco::run_with::<Reader>(lilyco::Backend::Cli)
 }
