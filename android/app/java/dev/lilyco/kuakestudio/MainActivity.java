@@ -1,6 +1,8 @@
 package dev.lilyco.kuakestudio;
 
 import android.app.Activity;
+import android.database.Cursor;
+import android.provider.DocumentsContract;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -31,11 +33,11 @@ import java.util.zip.ZipInputStream;
  * 浏览器，而是内嵌 WebView。
  */
 public class MainActivity extends Activity {
-    private static final String BASE = "http://127.0.0.1:8787";
+    private static String BASE;
     private static final int REQ_FILE = 1001;
 
     /** android/src/lib.rs 导出的 Java_dev_lilyco_kuakestudio_MainActivity_nativeStart */
-    private static native void nativeStart();
+    private static native int nativeStart();
 
     private WebView web;
     private ValueCallback<Uri[]> filePathCallback;
@@ -62,10 +64,14 @@ public class MainActivity extends Activity {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
                 Uri uri = req.getUrl();
-                String host = uri.getHost();
-                if (host != null && (host.equals("127.0.0.1") || host.equals("localhost"))) {
+                if (uri.toString().startsWith(BASE + "/moji-native/")) {
+                    if (req.isForMainFrame() && req.hasGesture()) pick(uri.getLastPathSegment());
+                    return true;
+                }
+                if (uri.toString().startsWith(BASE + "/")) {
                     return false;
                 }
+                if (!"https".equals(uri.getScheme()) || !req.isForMainFrame()) return true;
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, uri));
                 } catch (Exception ignored) {
@@ -101,6 +107,19 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == PICK_FOLDER || requestCode == PICK_BOOK) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            Uri uri = data.getData();
+            if (!"content".equals(uri.getScheme())) return;
+            if (requestCode == PICK_FOLDER) {
+                try {
+                    getContentResolver().takePersistableUriPermission(uri, READ);
+                    if (!uri.toString().equals(getPreferences(0).getString(TREE,null))) forgetFolder();
+                    getPreferences(0).edit().putString(TREE,uri.toString()).apply();
+                } catch (SecurityException e) { notifyInbox(false); }
+            } else copyBooks(uri,false,true);
+            return;
+        }
         if (requestCode != REQ_FILE || filePathCallback == null) return;
         Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
         filePathCallback.onReceiveValue(results);
@@ -135,11 +154,13 @@ public class MainActivity extends Activity {
         Os.setenv("HOME", files.getAbsolutePath(), true);
         Os.setenv("TMPDIR", temp.getAbsolutePath(), true);
         Os.setenv("MOJI_DIST", dist.getAbsolutePath(), true);
-        Os.setenv("MOJI_PORT", "8787", true);
+        Os.setenv("MOJI_INBOX", new File(files, "inbox").getAbsolutePath(), true);
         Os.setenv("MOJI_HOME", new File(files, ".config/moji").getAbsolutePath(), true);
 
         System.loadLibrary("moji_android");
-        nativeStart();
+        int port = nativeStart();
+        if (port <= 0) throw new IllegalStateException("无法启动阅读服务");
+        BASE = "http://127.0.0.1:" + port;
     }
 
     /** assets/dist.zip 每次冷启动重解（约 550K），免去升级后的缓存一致性问题。 */
@@ -224,5 +245,119 @@ public class MainActivity extends Activity {
         } finally {
             if (c != null) c.disconnect();
         }
+    }
+    private static final int PICK_BOOK = 1011, PICK_FOLDER = 1012;
+    private static final int READ = Intent.FLAG_GRANT_READ_URI_PERMISSION;
+    private static final String TREE = "comics-tree";
+    private final java.util.concurrent.ExecutorService copier =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    private void pick(String action) {
+        if ("stop".equals(action)) {
+            forgetFolder();
+            Toast.makeText(this, "已取消目录授权 / Folder disconnected", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if ("scan".equals(action)) { syncFolder(true); return; }
+        boolean tree = "folder".equals(action);
+        Intent i = new Intent(tree ? Intent.ACTION_OPEN_DOCUMENT_TREE : Intent.ACTION_OPEN_DOCUMENT);
+        i.addFlags(READ);
+        if (tree) i.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        else i.addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try { startActivityForResult(i, tree ? PICK_FOLDER : PICK_BOOK); }
+        catch (Exception e) { notifyInbox(false); }
+    }
+
+    private void forgetFolder() {
+        String old = getPreferences(0).getString(TREE, null);
+        getPreferences(0).edit().remove(TREE).apply();
+        if (old != null) try {
+            getContentResolver().releasePersistableUriPermission(Uri.parse(old), READ);
+        } catch (SecurityException ignored) {}
+    }
+
+    private void notifyInbox(final boolean ok) {
+        web.post(new Runnable() {
+            public void run() {
+                if (isDestroyed() || web.getUrl() == null || !web.getUrl().startsWith(BASE + "/")) return;
+                web.evaluateJavascript("window.dispatchEvent(new CustomEvent('moji-inbox',{detail:'"
+                        + (ok ? "ready" : "error") + "'}))", null);
+            }
+        });
+    }
+
+    private void syncFolder(boolean manual) {
+        String tree = getPreferences(0).getString(TREE, null);
+        if (tree != null) copyBooks(Uri.parse(tree), true, manual);
+        else if (manual) notifyInbox(true);
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (web != null) syncFolder(false);
+    }
+
+    @Override protected void onDestroy() {
+        copier.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void copyBooks(final Uri uri, final boolean tree, final boolean manual) {
+        copier.execute(new Runnable() {
+            @Override public void run() {
+                boolean changed = false, failed = false;
+                try {
+                    Uri query = tree ? DocumentsContract.buildChildDocumentsUriUsingTree(uri,
+                            DocumentsContract.getTreeDocumentId(uri)) : uri;
+                    String[] columns = tree ? new String[]{"_display_name","_size","document_id"}
+                            : new String[]{"_display_name","_size"};
+                    try (Cursor c = getContentResolver().query(query, columns, null, null, null)) {
+                        if (c == null) throw new java.io.IOException();
+                        while (c.moveToNext() && !Thread.currentThread().isInterrupted()) {
+                            String name = c.getString(0);
+                            if (name == null || !name.matches("(?i)[^/\\\\]{1,170}\\.cb[rz]")) {
+                                if (!tree) failed = true;
+                                continue;
+                            }
+                            if (tree && !uri.toString().equals(getPreferences(0).getString(TREE, null))) break;
+                            Uri file = tree ? DocumentsContract.buildDocumentUriUsingTree(uri, c.getString(2)) : uri;
+                            try { changed |= saveComic(file, name, c.isNull(1) ? -1 : c.getLong(1)); }
+                            catch (Exception e) { failed = true; }
+                        }
+                    }
+                } catch (Exception e) { failed = true; }
+                if (changed || manual) notifyInbox(true);
+                if (failed) notifyInbox(false);
+            }
+        });
+    }
+
+    private boolean saveComic(Uri uri, String name, long size) throws Exception {
+        File root = new File(getFilesDir(), "inbox");
+        if (!root.isDirectory() && !root.mkdirs()) throw new java.io.IOException();
+        String source = DocumentsContract.isDocumentUri(this, uri)
+                ? uri.getAuthority() + ":" + DocumentsContract.getDocumentId(uri) : uri.toString();
+        String prefix = java.util.UUID.nameUUIDFromBytes(source.getBytes("UTF-8"))
+                .toString().substring(0, 12);
+        File dest = new File(root, "saf-" + prefix + "-" + name);
+        if (dest.isFile() && (size < 0 || dest.length() == size)) return false;
+        long limit = Math.min(512L << 20, root.getUsableSpace() - (64L << 20));
+        if (size > limit) throw new java.io.IOException();
+        File tmp = File.createTempFile("comic", ".part", root);
+        try {
+            long total = 0;
+            try (InputStream in = getContentResolver().openInputStream(uri);
+                 OutputStream out = new FileOutputStream(tmp)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > limit || Thread.currentThread().isInterrupted()) throw new java.io.IOException();
+                    out.write(buf, 0, n);
+                }
+            }
+            if (total == 0 || (size >= 0 && total != size) || !tmp.renameTo(dest)) throw new java.io.IOException();
+            return true;
+        } finally { tmp.delete(); }
     }
 }

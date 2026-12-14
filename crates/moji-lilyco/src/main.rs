@@ -105,7 +105,31 @@ fn run_webview_window(port: u16, dist: PathBuf, home: PathBuf) -> Result<(), App
 
     let builder = WebViewBuilder::new()
         .with_url(&entry)
-        .with_navigation_handler(move |url| url.starts_with(&allowed_prefix))
+        .with_navigation_handler(move |url| {
+            if matches!(
+                url.as_str(),
+                "https://moji.lilyco42.top/#/offline"
+                    | "https://github.com/lilyco-42/moji/releases/latest"
+                    | "https://pan.quark.cn/s/610a7580be9d"
+                    | "https://pan.quark.cn/s/bca2b943137e"
+            ) {
+                #[cfg(target_os = "linux")]
+                let mut opener = std::process::Command::new("xdg-open");
+                #[cfg(target_os = "macos")]
+                let mut opener = std::process::Command::new("open");
+                #[cfg(target_os = "windows")]
+                let mut opener = {
+                    let mut cmd = std::process::Command::new("rundll32.exe");
+                    cmd.arg("url.dll,FileProtocolHandler");
+                    cmd
+                };
+                std::thread::spawn(move || {
+                    let _ = opener.arg(url).status();
+                });
+                return false;
+            }
+            url.starts_with(&allowed_prefix)
+        })
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny);
 
     #[cfg(target_os = "linux")]

@@ -6,6 +6,7 @@ description = "moji 漫画阅读器核心：书架 / 进度 / 离线缓存淘汰
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+dirs = "6"
 kuake-protocol = { path = "../kuake-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }

@@ -126,4 +126,6 @@ jobs:
           body: |
             Windows x64 安装 MSI，需 WebView2。Linux x64 给 AppImage 添加执行权限后运行，需 GTK3 和 WebKitGTK 4.1。无 FUSE 时加 --appimage-extract-and-run。
             macOS Apple Silicon 打开 DMG，将 Moji 拖入应用程序。Windows 未签名，macOS 临时签名且未公证。Android ARM64 为测试签名，安装前请备份书架。
+            [网盘合集与使用教程](https://moji.lilyco42.top/#/offline) · 点击「保存到网盘」后，将 CBZ 下载到本机，无需解压。
+            电脑保留 Moji- 文件名前缀或放进下载目录的 Moji 子目录。安卓点「选择漫画文件」或「授权漫画文件夹」，返回书架自动导入。点击封面开始阅读。
           files: dist-all/*

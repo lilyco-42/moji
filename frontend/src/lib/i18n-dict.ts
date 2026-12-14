@@ -397,6 +397,19 @@ export const ROWS: ReadonlyArray<readonly [string, string, string]> = [
   ["moji.bookmarkCountJump", "跳到第 {n} 页的书签", "Jump to bookmark at p.{n}"],
   ["moji.modePaged", "整页翻（点这里切连续滚动）", "Paged (click for continuous scroll)"],
   ["moji.modeScroll", "连续滚动（条漫模式，点这里切回整页）", "Continuous scroll (click for paged)"],
+  ["inbox.title", "从夸克到书架", "From Quark to your shelf"],
+  ["inbox.save", "打开合集，点「保存到网盘」，再用夸克将 CBZ 下载到本机。无需解压。", "Open a collection, save it to Quark, then download the CBZ to this device. Keep it zipped."],
+  ["inbox.desktop", "保留 Moji- 文件名前缀，放在系统下载目录，或将 CBZ / CBR 放在下载目录的 Moji 子文件夹。启动或返回书架时自动导入。请保留原文件。", "Keep Moji- files in Downloads, or put CBZ / CBR files in Downloads/Moji. New books are imported on startup or return. Keep the files in place."],
+  ["inbox.android", "选择已下载的文件，或授权一个漫画子文件夹。返回应用时，墨页会复制该目录中的新 CBZ / CBR 到本机书架。", "Pick a file or grant access to a comics subfolder. New CBZ / CBR files in that folder are copied into Moji when you return."],
+  ["inbox.open", "点书架上的封面开始阅读，下次打开会记住页码。", "Select a cover to read. Your page is saved automatically."],
+  ["inbox.all", "全部网盘地址", "All Quark links"],
+  ["inbox.install", "下载阅读器", "Download reader"],
+  ["inbox.pick", "选择漫画文件", "Pick a comic"],
+  ["inbox.folder", "授权漫画文件夹", "Allow a folder"],
+  ["inbox.stop", "取消目录授权", "Disconnect folder"],
+  ["inbox.refresh", "扫描并导入", "Scan and import"],
+  ["inbox.none", "未发现新漫画。请确认已下载到本机，或从下方手动导入。", "No new comics. Check the download or use manual import below."],
+  ["inbox.failed", "读取失败，请检查文件、可用空间或重新授权。", "Check the file, available space or folder access and try again."],
 ];
 
 export const zh: Record<string, string> = Object.fromEntries(ROWS.map(([k, z]) => [k, z]));

@@ -1,3 +1,4 @@
+import { Inbox } from "./inbox";
 import * as React from "react";
 import { MojiSwap } from "@/components/views/moji-swap";
 import {
@@ -335,6 +336,7 @@ export function MojiView() {
         </Card>
       ) : null}
 
+      <Inbox reload={reload} />
       <ScanPanel
         onImported={() => void reload()}
         t={t}
