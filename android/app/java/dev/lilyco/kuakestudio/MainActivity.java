@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
 import android.system.Os;
+import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
@@ -35,6 +36,9 @@ import java.util.zip.ZipInputStream;
 public class MainActivity extends Activity {
     private static String BASE;
     private static final int REQ_FILE = 1001;
+    // 站内搜索/详情留在 App 的 WebView 里（需要登录态与 Cookie 落盘），
+    // 其余新窗口/外部链接仍交给系统浏览器，别把应用界面顶掉。
+    private static final String SITE_HOST = "moji.lilyco42.top";
 
     /** android/src/lib.rs 导出的 Java_dev_lilyco_kuakestudio_MainActivity_nativeStart */
     private static native int nativeStart();
@@ -58,8 +62,12 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setAllowFileAccess(false);
         s.setMediaPlaybackRequiresUserGesture(false);
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         // 本机 127.0.0.1 的页面与 /api/* 留在 WebView 内；
-        // 外链（微信二维码、作者主页、商城）甩给系统浏览器/对应 App，别把应用界面顶掉
+        // moji.lilyco42.top（在线搜索/登录/作品页）也留在 WebView 内，
+        // 否则在线搜索会跳系统浏览器并要求重新登录。
+        // 其余外链（微信二维码、作者主页、商城）甩给系统浏览器/对应 App。
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest req) {
@@ -69,6 +77,11 @@ public class MainActivity extends Activity {
                     return true;
                 }
                 if (uri.toString().startsWith(BASE + "/")) {
+                    return false;
+                }
+                if (req.isForMainFrame()
+                        && "https".equals(uri.getScheme())
+                        && SITE_HOST.equalsIgnoreCase(uri.getHost())) {
                     return false;
                 }
                 if (!"https".equals(uri.getScheme()) || !req.isForMainFrame()) return true;
@@ -306,6 +319,11 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         if (web != null) syncFolder(false);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        CookieManager.getInstance().flush();
     }
 
     @Override protected void onDestroy() {
