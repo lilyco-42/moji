@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "moji-android"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "moji-server",
  "tokio",
@@ -1232,6 +1232,7 @@ dependencies = [
  "hmac 0.12.1",
  "kuake-protocol",
  "md-5",
+ "rar-reader",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1246,7 +1247,7 @@ dependencies = [
 
 [[package]]
 name = "moji-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "moji-reader-core",
@@ -1533,6 +1534,12 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "rar-reader"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7fe14c4af845152fdef04b4b16be2745c7539d946972cd6c72f7fae58982f7"
 
 [[package]]
 name = "rcgen"
