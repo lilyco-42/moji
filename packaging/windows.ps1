@@ -3,7 +3,7 @@ $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"').Matc
 $msi = "Moji-$version-windows-x86_64.msi"
 dotnet tool install --tool-path .wix wix --version 5.0.2
 if ($LASTEXITCODE) {exit $LASTEXITCODE}
-.\.wix\wix.exe build packaging/windows.wxs -arch x64 -d "Version=$version" -o $msi
+.\.wix\wix.exe build packaging/windows.wxs -arch x64 -d "Version=$version" -d "Root=$($PWD.Path)" -wx -o $msi
 if ($LASTEXITCODE) {exit $LASTEXITCODE}
 $result = Start-Process msiexec.exe -ArgumentList "/i $msi /qn /norestart" -PassThru -Wait
 if ($result.ExitCode -ne 0) { throw "MSI install failed $($result.ExitCode)" }

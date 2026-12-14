@@ -14,7 +14,7 @@
           <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Moji" WorkingDirectory="INSTALLFOLDER" Advertise="yes"/>
         </File>
       </Component>
-      <Files Directory="DIST" Include="frontend\dist\**"/>
+      <Files Directory="DIST" Include="$(var.Root)\frontend\dist\**"/>
     </Feature>
   </Package>
 </Wix>
