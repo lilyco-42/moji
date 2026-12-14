@@ -10,6 +10,7 @@ APP="$REPO/android/app"
 FRONTEND_DIST="$REPO/frontend/dist"
 
 VER=$(sed -n 's/^version = "\(.*\)"/\1/p' "$REPO/Cargo.toml" | head -1)
+VERSION_CODE=$(echo "$VER" | awk -F. '{ print ($1 * 1000000) + ($2 * 1000) + $3 }')
 [ -n "$VER" ] || { echo "读不到 Cargo.toml version" >&2; exit 1; }
 
 SDK="$ANDROID_SDK_ROOT"
@@ -89,7 +90,7 @@ fi
   -R "$WORK/compiled.zip" --auto-add-overlay \
   -A "$WORK/assets" \
   --min-sdk-version 24 --target-sdk-version 35 \
-  --version-code 1 --version-name "$VER"
+  --version-code "$VERSION_CODE" --version-name "$VER"
 
 # 2) Java -> class -> classes.dex（纯 framework API，无 lambda / 无 R.java / 无 AndroidX）
 javac -Xlint:-options -encoding UTF-8 -source 8 -target 8 \

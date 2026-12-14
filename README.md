@@ -1,5 +1,7 @@
 # moji
 
+[下载阅读器、夸克转存与自动导入教程](docs/OFFLINE.md)
+
 漫画阅读器。书架、进度、离线可读（含离线包 `moji.pack`）、P2P 直连换页——**独立的 app**，不依赖 kuake-studio。
 
 ```

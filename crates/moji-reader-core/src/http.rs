@@ -566,7 +566,19 @@ async fn get_scan(
             "depth 太大：{depth}（上限 32）"
         )));
     }
-    let found = library::scan_dir(FsPath::new(dir), depth, library::SCAN_DEFAULT_LIMIT)?;
+    let found = if dir == "@moji-inbox" {
+        tokio::task::spawn_blocking(|| {
+            let mut found = Vec::new();
+            for (root, branded) in library::inbox_locations() {
+                found.extend(library::scan_inbox(&root, branded)?);
+            }
+            Ok::<_, ReaderError>(found)
+        })
+        .await
+        .map_err(|e| ReaderError::Storage(e.to_string()))??
+    } else {
+        library::scan_dir(FsPath::new(dir), depth, library::SCAN_DEFAULT_LIMIT)?
+    };
     // 已在书架的标出来：前端就不用自己比 id，也不会重复导入
     let on_shelf: std::collections::HashSet<String> = {
         let g = st.read().await;

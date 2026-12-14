@@ -1961,3 +1961,73 @@ en = "Paged (click for continuous scroll)"
 key = "moji.modeScroll"
 zh = "连续滚动（条漫模式，点这里切回整页）"
 en = "Continuous scroll (click for paged)"
+
+[[message]]
+key = "inbox.title"
+zh = "从夸克到书架 · 下载与自动导入"
+en = "Quark downloads and automatic import"
+
+[[message]]
+key = "inbox.save"
+zh = "打开合集，点「保存到网盘」，再用夸克将 CBZ 下载到本机。无需解压。"
+en = "Open a collection, save it to Quark, then download the CBZ to this device. Keep it zipped."
+
+[[message]]
+key = "inbox.desktop"
+zh = "保留 Moji- 文件名前缀，放在系统下载目录，或将 CBZ / CBR 放在下载目录的 Moji 子文件夹。启动或返回书架时自动导入。请保留原文件。"
+en = "Keep Moji- files in Downloads, or put CBZ / CBR files in Downloads/Moji. New books are imported on startup or return. Keep the files in place."
+
+[[message]]
+key = "inbox.android"
+zh = "选择已下载的文件，或授权一个漫画子文件夹。返回应用时，墨页会复制该目录中的新 CBZ / CBR 到本机书架。"
+en = "Pick a file or grant access to a comics subfolder. New CBZ / CBR files in that folder are copied into Moji when you return."
+
+[[message]]
+key = "inbox.open"
+zh = "点书架上的封面开始阅读，下次打开会记住页码。"
+en = "Select a cover to read. Your page is saved automatically."
+
+[[message]]
+key = "inbox.all"
+zh = "全部网盘地址"
+en = "All Quark links"
+
+[[message]]
+key = "inbox.install"
+zh = "下载阅读器"
+en = "Download reader"
+
+[[message]]
+key = "inbox.pick"
+zh = "选择漫画文件"
+en = "Pick a comic"
+
+[[message]]
+key = "inbox.folder"
+zh = "授权漫画文件夹"
+en = "Allow a folder"
+
+[[message]]
+key = "inbox.stop"
+zh = "取消目录授权"
+en = "Disconnect folder"
+
+[[message]]
+key = "inbox.refresh"
+zh = "扫描并导入"
+en = "Scan and import"
+
+[[message]]
+key = "inbox.none"
+zh = "未发现新漫画。请确认已下载到本机，或从下方手动导入。"
+en = "No new comics. Check the download or use manual import below."
+
+[[message]]
+key = "inbox.failed"
+zh = "读取失败，请检查文件、可用空间或重新授权。"
+en = "Check the file, available space or folder access and try again."
+
+[[message]]
+key = "inbox.manual"
+zh = "手动导入 · 文件路径与离线包"
+en = "Manual import · Paths and offline packs"

@@ -307,7 +307,13 @@ pub fn book_id_from_path(path: &Path) -> (String, String) {
     } else {
         format!("book-{:08x}", fnv1a(stem.as_bytes()) as u32)
     };
-    (id, stem)
+    let title = stem
+        .strip_prefix("saf-")
+        .and_then(|value| value.split_once('-'))
+        .filter(|(key, _)| key.len() == 12 && key.bytes().all(|c| c.is_ascii_hexdigit()))
+        .map(|(_, name)| name.to_string())
+        .unwrap_or(stem);
+    (id, title)
 }
 
 /// 扫描目录时找到的一个可导入文件。
@@ -342,6 +348,40 @@ fn is_archive(path: &Path) -> bool {
 /// 跳过：隐藏目录（`.` 开头）、macOS 的 `__MACOSX`、以及打不开/没有图片的 zip。
 /// 认 `.cbz`/`.zip`/`.cbr`/`.rar`；打不开或没有图片的包照样跳过（列出来只会让人点一次失望）。
 pub fn scan_dir(dir: &Path, depth: u32, limit: usize) -> Result<Vec<FoundFile>, ReaderError> {
+    scan_matching(dir, depth, limit, |_| true)
+}
+
+pub fn inbox_locations() -> Vec<(PathBuf, bool)> {
+    if let Some(path) = std::env::var_os("MOJI_INBOX") {
+        return vec![(path.into(), false)];
+    }
+    let mut roots = Vec::new();
+    if let Some(downloads) =
+        dirs::download_dir().or_else(|| dirs::home_dir().map(|p| p.join("Downloads")))
+    {
+        roots.push((downloads.join("Moji"), false));
+        roots.push((downloads, true));
+    }
+    roots
+}
+
+pub fn scan_inbox(dir: &Path, branded: bool) -> Result<Vec<FoundFile>, ReaderError> {
+    if !dir.is_dir() || dir.is_symlink() {
+        return Ok(Vec::new());
+    }
+    scan_matching(dir, 0, SCAN_DEFAULT_LIMIT, |name| {
+        let name = name.to_ascii_lowercase();
+        (!branded || name.starts_with("moji-"))
+            && (name.ends_with(".cbz") || name.ends_with(".cbr"))
+    })
+}
+
+fn scan_matching(
+    dir: &Path,
+    depth: u32,
+    limit: usize,
+    accept: impl Fn(&str) -> bool,
+) -> Result<Vec<FoundFile>, ReaderError> {
     if !dir.is_dir() {
         return Err(ReaderError::Config(format!("不是目录：{}", dir.display())));
     }
@@ -371,7 +411,7 @@ pub fn scan_dir(dir: &Path, depth: u32, limit: usize) -> Result<Vec<FoundFile>, 
                 }
                 continue;
             }
-            if !meta.is_file() || !is_archive(&path) {
+            if !meta.is_file() || !accept(&name) || !is_archive(&path) {
                 continue;
             }
             // 打不开的数不出页数：直接跳过，别把半成品塞进列表
@@ -708,6 +748,20 @@ mod tests {
         let junk = dir.join("junk.cbz");
         std::fs::write(&junk, b"not an archive").expect("write");
         assert!(scan(&junk).is_err());
+    }
+
+    #[test]
+    fn inbox_only_imports_expected_comics() {
+        let dir = tmp_dir("inbox");
+        for file in ["other.zip", "private.cbz", "Moji-one.cbz", "Moji-two.CBZ"] {
+            make_cbz_named(&dir, file, &[("001.jpg", b"A")]);
+        }
+        assert_eq!(scan_inbox(&dir, true).unwrap().len(), 2);
+        assert_eq!(scan_inbox(&dir, false).unwrap().len(), 3);
+        assert_eq!(
+            book_id_from_path(Path::new("saf-f0f0f0f0f0f0-示例.cbz")).1,
+            "示例"
+        );
     }
 
     #[test]
