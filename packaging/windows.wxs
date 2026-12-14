@@ -1,0 +1,20 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Moji" Manufacturer="Lilyco" Version="$(var.Version)" UpgradeCode="98256C28-77BA-48E5-A363-F818ADCB8F77" Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Moji is installed."/>
+    <MediaTemplate EmbedCab="yes"/>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Moji">
+        <Directory Id="DIST" Name="dist"/>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder"/>
+    <Feature Id="Main" Title="Moji" Level="1">
+      <Component Directory="INSTALLFOLDER" Id="Reader" Guid="*">
+        <File Id="ReaderExe" Source="target\release\moji-lilyco.exe" KeyPath="yes">
+          <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="Moji" WorkingDirectory="INSTALLFOLDER" Advertise="yes"/>
+        </File>
+      </Component>
+      <Files Directory="DIST" Include="frontend\dist\**"/>
+    </Feature>
+  </Package>
+</Wix>

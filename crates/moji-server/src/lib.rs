@@ -36,6 +36,11 @@ pub struct Options {
 
 /// 起服务，阻塞到进程结束。只绑回环——这是本机服务，不该出现在局域网上。
 pub async fn serve(opts: Options) -> std::io::Result<()> {
+    serve_ready(opts, |_| {}).await
+}
+
+/// Report the actual bound loopback port before the desktop WebView navigates.
+pub async fn serve_ready(opts: Options, ready: impl FnOnce(u16)) -> std::io::Result<()> {
     let token = opts.token.unwrap_or_else(random_token);
     let dist = opts.dist;
     let home = opts.home;
@@ -68,9 +73,11 @@ pub async fn serve(opts: Options) -> std::io::Result<()> {
 
     let addr: SocketAddr = ([127, 0, 0, 1], opts.port).into();
     let listener = tokio::net::TcpListener::bind(addr).await?;
+    let port = listener.local_addr()?.port();
+    ready(port);
     println!(
         "[moji] 已启动 http://127.0.0.1:{}  dist={}  home={}",
-        opts.port,
+        port,
         dist.display(),
         home.display()
     );

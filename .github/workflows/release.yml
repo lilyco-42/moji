@@ -37,16 +37,10 @@ jobs:
         include:
           - name: windows-x86_64
             os: windows-latest
-            bin: moji-lilyco.exe
-            archive: zip
           - name: linux-x86_64
             os: ubuntu-latest
-            bin: moji-lilyco
-            archive: tar.gz
           - name: macos-arm64
             os: macos-latest
-            bin: moji-lilyco
-            archive: tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -58,33 +52,32 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev pkg-config
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev pkg-config librsvg2-bin xvfb xdotool
       - uses: actions/download-artifact@v4
         with:
           name: frontend-dist
           path: frontend/dist
       - name: Build moji-lilyco (native WebView)
         run: cargo build --release -p moji-lilyco --features webview
-      - name: Package archive (Unix)
-        if: matrix.archive == 'tar.gz'
-        shell: bash
+      - name: Build and test AppImage
+        if: runner.os == 'Linux'
         run: |
-          mkdir -p staging/moji-${{ matrix.name }}
-          cp target/release/${{ matrix.bin }} staging/moji-${{ matrix.name }}/
-          cp -r frontend/dist staging/moji-${{ matrix.name }}/dist
-          tar -C staging -czf moji-desktop-${{ matrix.name }}.tar.gz moji-${{ matrix.name }}
-      - name: Package archive (Windows)
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path "staging/moji-${{ matrix.name }}" | Out-Null
-          Copy-Item "target/release/${{ matrix.bin }}" "staging/moji-${{ matrix.name }}/"
-          Copy-Item -Recurse "frontend/dist" "staging/moji-${{ matrix.name }}/dist"
-          Compress-Archive -Path "staging/moji-${{ matrix.name }}" -DestinationPath "moji-desktop-${{ matrix.name }}.zip" -Force
+          bash packaging/linux.sh
+          xvfb-run -a bash packaging/test-linux.sh
+      - name: Install, launch and uninstall MSI
+        if: runner.os == 'Windows'
+        run: ./packaging/windows.ps1
+      - name: Create and verify macOS DMG
+        if: runner.os == 'macOS'
+        run: bash packaging/macos.sh
       - uses: actions/upload-artifact@v4
         with:
           name: release-desktop-${{ matrix.name }}
-          path: moji-desktop-${{ matrix.name }}.*
+          if-no-files-found: error
+          path: |
+            Moji-*.msi
+            Moji-*.AppImage
+            Moji-*.dmg
 
   android:
     name: android-arm64-apk
@@ -106,10 +99,12 @@ jobs:
         run: |
           ./android/tools/build-jni.sh aarch64-linux-android
           ./android/tools/build-apk.sh
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          mv "pkg/moji-$version-android.apk" "pkg/Moji-$version-android-arm64.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: release-android-apk
-          path: pkg/moji-*-android.apk
+          path: pkg/Moji-*-android-arm64.apk
 
   publish:
     name: publish-github-release
@@ -128,5 +123,7 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          body: "桌面版解压后运行 moji-lilyco，保留同目录 dist。Android ARM64 为测试签名包，安装前请备份原有书架数据。"
+          body: |
+            Windows x64 安装 MSI，需 WebView2。Linux x64 给 AppImage 添加执行权限后运行，需 GTK3 和 WebKitGTK 4.1。无 FUSE 时加 --appimage-extract-and-run。
+            macOS Apple Silicon 打开 DMG，将 Moji 拖入应用程序。Windows 未签名，macOS 临时签名且未公证。Android ARM64 为测试签名，安装前请备份书架。
           files: dist-all/*
