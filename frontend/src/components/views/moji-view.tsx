@@ -336,11 +336,31 @@ export function MojiView() {
         </Card>
       ) : null}
 
-      <Inbox reload={reload} />
+      <Inbox reload={reload} hasBooks={!!shelf?.books.length} />
+      <details className="space-y-3">
+        <summary className="cursor-pointer py-2 text-sm font-medium">{t("inbox.manual")}</summary>
       <ScanPanel
         onImported={() => void reload()}
         t={t}
       />
+
+      <AddBookForm
+        onAdded={() => {
+          toast.success(t("moji.added"));
+          void reload();
+        }}
+        t={t}
+      />
+
+      {/* 导入离线包：和「加书」并列——一个是造书，一个是把别人造好的书搬进来 */}
+      <div className="flex items-center gap-2">
+        <Button size="sm" variant="outline" onClick={() => void importPackWithPrompt()}>
+          <HardDriveUpload className="size-3.5" />
+          {t("moji.importPack")}
+        </Button>
+      </div>
+
+      </details>
 
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-48 flex-1">
@@ -376,22 +396,6 @@ export function MojiView() {
             <SelectItem value="pages">{t("moji.sortPages")}</SelectItem>
           </SelectContent>
         </Select>
-      </div>
-
-      <AddBookForm
-        onAdded={() => {
-          toast.success(t("moji.added"));
-          void reload();
-        }}
-        t={t}
-      />
-
-      {/* 导入离线包：和「加书」并列——一个是造书，一个是把别人造好的书搬进来 */}
-      <div className="flex items-center gap-2">
-        <Button size="sm" variant="outline" onClick={() => void importPackWithPrompt()}>
-          <HardDriveUpload className="size-3.5" />
-          {t("moji.importPack")}
-        </Button>
       </div>
 
       {loading && !shelf ? (

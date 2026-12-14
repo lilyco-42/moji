@@ -1964,8 +1964,8 @@ en = "Continuous scroll (click for paged)"
 
 [[message]]
 key = "inbox.title"
-zh = "从夸克到书架"
-en = "From Quark to your shelf"
+zh = "从夸克到书架 · 下载与自动导入"
+en = "Quark downloads and automatic import"
 
 [[message]]
 key = "inbox.save"
@@ -2026,3 +2026,8 @@ en = "No new comics. Check the download or use manual import below."
 key = "inbox.failed"
 zh = "读取失败，请检查文件、可用空间或重新授权。"
 en = "Check the file, available space or folder access and try again."
+
+[[message]]
+key = "inbox.manual"
+zh = "手动导入 · 文件路径与离线包"
+en = "Manual import · Paths and offline packs"

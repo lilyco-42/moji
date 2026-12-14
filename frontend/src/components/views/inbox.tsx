@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useI18n } from "@/lib/i18n";
 import { fetchEnv, importBatch, scanDir } from "@/lib/moji";
 
-export function Inbox({ reload }: { reload: () => Promise<void> }) {
+export function Inbox({ reload, hasBooks }: { reload: () => Promise<void>; hasBooks: boolean }) {
   const { t } = useI18n();
   const [android, setAndroid] = useState(false);
   const [status, setStatus] = useState("");
@@ -59,7 +59,8 @@ export function Inbox({ reload }: { reload: () => Promise<void> }) {
 
   return (
     <section className="space-y-3 rounded-xl border bg-gradient-to-br from-teal-500/10 via-card to-card p-4 text-sm">
-      <h3 className="font-semibold">{t("inbox.title")}</h3>
+      <details open={!hasBooks}>
+        <summary className="cursor-pointer font-semibold">{t("inbox.title")}</summary>
       <ol className="list-decimal space-y-1.5 pl-5 leading-relaxed">
         <li>{t("inbox.save")}
           <div className="flex flex-wrap gap-x-4 gap-y-2 py-2 font-medium underline underline-offset-4">
@@ -80,6 +81,7 @@ export function Inbox({ reload }: { reload: () => Promise<void> }) {
         </> : <Button disabled={busy} onClick={() => void scan(true)}>{t(busy ? "moji.scanning" : "inbox.refresh")}</Button>}
         <a className="underline underline-offset-4" href="https://github.com/lilyco-42/moji/releases/latest">{t("inbox.install")}</a>
       </div>
+      </details>
       <div role="status" aria-live="polite" className="text-xs">{status}</div>
     </section>
   );

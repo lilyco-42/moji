@@ -349,7 +349,7 @@ public class MainActivity extends Activity {
         String source = DocumentsContract.isDocumentUri(this, uri)
                 ? uri.getAuthority() + ":" + DocumentsContract.getDocumentId(uri) : uri.toString();
         String prefix = java.util.UUID.nameUUIDFromBytes(source.getBytes("UTF-8"))
-                .toString().substring(0, 12);
+                .toString().replace("-", "").substring(0, 12);
         File dest = new File(root, "saf-" + prefix + "-" + name);
         if (dest.isFile() && (size < 0 || dest.length() == size)) return false;
         long limit = Math.min(512L << 20, root.getUsableSpace() - (64L << 20));
