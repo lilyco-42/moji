@@ -1,0 +1,56 @@
+[
+  {
+    "id": "pepper-carrot",
+    "zh": "小辣椒与萝卜头",
+    "en": "Pepper & Carrot",
+    "pages": 4,
+    "author": "David Revoy",
+    "license": "CC BY 4.0",
+    "source": "https://www.peppercarrot.com/cn/webcomics/peppercarrot.html"
+  },
+  {
+    "id": "little-nemo",
+    "zh": "小尼莫梦乡历险记",
+    "en": "Little Nemo",
+    "pages": 5,
+    "author": "Winsor McCay",
+    "license": "Public Domain Mark 1.0",
+    "source": "https://archive.org/details/LittleNemo1905-1914ByWinsorMccay"
+  },
+  {
+    "id": "becassine",
+    "zh": "贝卡西娜",
+    "en": "Bécassine",
+    "pages": 5,
+    "author": "Caumery（Maurice Languereau）文 · J.-P. Pinchon 图",
+    "license": "Public Domain Mark 1.0",
+    "source": "https://archive.org/details/becassine-t-19-becassine-dans-la-neige"
+  },
+  {
+    "id": "buster-brown",
+    "zh": "淘气包布斯特",
+    "en": "Buster Brown",
+    "pages": 5,
+    "author": "R. F. Outcault",
+    "license": "Public Domain Mark 1.0",
+    "source": "https://archive.org/details/BusterBrownhisd00Outc"
+  },
+  {
+    "id": "naps-of-polly-sleepyhead",
+    "zh": "波莉的白日梦",
+    "en": "Sleepyhead",
+    "pages": 5,
+    "author": "Peter Newell",
+    "license": "Public Domain Mark 1.0",
+    "source": "https://www.barnaclepress.com/comic/Naps%20of%20Polly%20Sleepyhead/"
+  },
+  {
+    "id": "miss-lonely",
+    "zh": "孤独小姐",
+    "en": "Miss Lonely",
+    "pages": 5,
+    "author": "未署名（公版报纸扫描）",
+    "license": "Public Domain Mark 1.0",
+    "source": "https://www.barnaclepress.com/comic/Miss%20Lonely/"
+  }
+]

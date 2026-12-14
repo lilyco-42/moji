@@ -106,13 +106,18 @@ fn run_webview_window(port: u16, dist: PathBuf, home: PathBuf) -> Result<(), App
     let builder = WebViewBuilder::new()
         .with_url(&entry)
         .with_navigation_handler(move |url| {
-            if matches!(
-                url.as_str(),
-                "https://moji.lilyco42.top/#/offline"
-                    | "https://github.com/lilyco-42/moji/releases/latest"
-                    | "https://pan.quark.cn/s/610a7580be9d"
-                    | "https://pan.quark.cn/s/bca2b943137e"
-            ) {
+            if url == "https://moji.lilyco42.top/"
+                || url.starts_with("https://moji.lilyco42.top/#/")
+                || url == "https://github.com/lilyco-42/moji/releases/latest"
+                || url
+                    .strip_prefix("https://pan.quark.cn/s/")
+                    .is_some_and(|key| {
+                        !key.is_empty()
+                            && key
+                                .bytes()
+                                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                    })
+            {
                 #[cfg(target_os = "linux")]
                 let mut opener = std::process::Command::new("xdg-open");
                 #[cfg(target_os = "macos")]

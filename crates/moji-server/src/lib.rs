@@ -11,7 +11,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use moji_reader_core::http::{router as reader_router, ReaderState};
 use serde_json::json;
@@ -21,6 +21,7 @@ use tokio::sync::RwLock;
 const TOKEN_HEADER: &str = "X-Kuake-Token";
 
 struct AppState {
+    home: PathBuf,
     token: String,
     dist: PathBuf,
 }
@@ -45,6 +46,7 @@ pub async fn serve_ready(opts: Options, ready: impl FnOnce(u16)) -> std::io::Res
     let dist = opts.dist;
     let home = opts.home;
     let state = Arc::new(AppState {
+        home: home.clone(),
         token,
         dist: dist.clone(),
     });
@@ -63,6 +65,11 @@ pub async fn serve_ready(opts: Options, ready: impl FnOnce(u16)) -> std::io::Res
 
     let app = Router::new()
         .route("/api/boot", get(api_boot))
+        .route("/api/reader/edition/{id}", post(install_edition))
+        .route(
+            "/api/reader/overlays/{id}",
+            get(overlays).post(save_overlays),
+        )
         .fallback(static_handler)
         .layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
@@ -269,6 +276,76 @@ async fn guard(State(state): State<Arc<AppState>>, request: Request, next: Next)
         }
     }
     next.run(request).await
+}
+
+fn valid_key(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 200
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+async fn install_edition(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !valid_key(&id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let name = format!("{id}.cbz");
+    let source = state.dist.join("editions").join(&name);
+    if !source.is_file() {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    let dir = state.home.join("editions");
+    let dest = dir.join(format!("Moji-Sample-{name}"));
+    let path = tokio::task::spawn_blocking(move || -> std::io::Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        if !dest.is_file() {
+            let partial = dest.with_extension("part");
+            std::fs::copy(source, &partial)?;
+            std::fs::rename(partial, &dest)?;
+        }
+        Ok(dest)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(Json(json!({"path":path})))
+}
+
+async fn overlays(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    if !valid_key(&id) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    match std::fs::read(state.home.join("overlays").join(format!("{id}.json"))) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Json)
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Json(json!({}))),
+        _ => Err(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+async fn save_overlays(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(value): Json<serde_json::Value>,
+) -> Result<StatusCode, StatusCode> {
+    if !valid_key(&id) || !value.is_object() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let dir = state.home.join("overlays");
+    std::fs::create_dir_all(&dir).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let tmp = dir.join(format!("{id}.part"));
+    std::fs::write(&tmp, value.to_string())
+        .and_then(|_| std::fs::rename(tmp, dir.join(format!("{id}.json"))))
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn content_type(path: &str) -> &'static str {

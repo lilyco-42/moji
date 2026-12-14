@@ -1409,8 +1409,8 @@ en = "Your shelf is empty"
 
 [[message]]
 key = "moji.emptyHint"
-zh = "填个标题和总页数，就能开始读"
-en = "Add a title and page count to start reading"
+zh = "导入 CBZ 或 CBR，也可以在「发现」打开离线精选。"
+en = "Import a CBZ or CBR, or try the offline picks in Discover."
 
 [[message]]
 key = "moji.addBook"
@@ -1524,8 +1524,8 @@ en = "Offline ready"
 
 [[message]]
 key = "moji.onlineOnly"
-zh = "仅在线"
-en = "Online only"
+zh = "按需读取"
+en = "On demand"
 
 [[message]]
 key = "moji.kindComic"
@@ -2031,3 +2031,218 @@ en = "Check the file, available space or folder access and try again."
 key = "inbox.manual"
 zh = "手动导入 · 文件路径与离线包"
 en = "Manual import · Paths and offline packs"
+
+[[message]]
+key = "home.name"
+zh = "墨页"
+en = "Moji"
+
+[[message]]
+key = "home.home"
+zh = "发现"
+en = "Discover"
+
+[[message]]
+key = "home.shelf"
+zh = "我的书架"
+en = "Library"
+
+[[message]]
+key = "home.import"
+zh = "导入漫画"
+en = "Import comics"
+
+[[message]]
+key = "home.swap"
+zh = "P2P换页"
+en = "P2P exchange"
+
+[[message]]
+key = "home.recent"
+zh = "最近阅读"
+en = "Recently read"
+
+[[message]]
+key = "home.notYet"
+zh = "读过的漫画会出现在这里。"
+en = "Your recent reads will appear here."
+
+[[message]]
+key = "home.force"
+zh = "仅离线模式"
+en = "Offline only"
+
+[[message]]
+key = "home.release"
+zh = "获取新版"
+en = "Get the latest version"
+
+[[message]]
+key = "home.close"
+zh = "关闭"
+en = "Close"
+
+[[message]]
+key = "home.menu"
+zh = "菜单"
+en = "Menu"
+
+[[message]]
+key = "home.online"
+zh = "已联网"
+en = "Online"
+
+[[message]]
+key = "home.check"
+zh = "连接中"
+en = "Connecting"
+
+[[message]]
+key = "home.offline"
+zh = "离线模式"
+en = "Offline"
+
+[[message]]
+key = "home.tag"
+zh = "在书架里找一本，或去墨页看看新作。"
+en = "Search your library or discover more on Moji."
+
+[[message]]
+key = "home.localTag"
+zh = "从本机书架或离线精选开始阅读。"
+en = "Read from your device or explore offline picks."
+
+[[message]]
+key = "home.searchHint"
+zh = "搜索漫画、作者…"
+en = "Search comics or authors…"
+
+[[message]]
+key = "home.searchWeb"
+zh = "到墨页搜索"
+en = "Search online"
+
+[[message]]
+key = "home.rank"
+zh = "在线热榜"
+en = "Trending online"
+
+[[message]]
+key = "home.local"
+zh = "本机文件"
+en = "On this device"
+
+[[message]]
+key = "home.continue"
+zh = "继续阅读"
+en = "Keep reading"
+
+[[message]]
+key = "home.more"
+zh = "查看全部"
+en = "View all"
+
+[[message]]
+key = "home.picks"
+zh = "离线精选"
+en = "Offline picks"
+
+[[message]]
+key = "home.bundled"
+zh = "内置节选，无需下载"
+en = "Included excerpts"
+
+[[message]]
+key = "home.pages"
+zh = "页"
+en = "pp."
+
+[[message]]
+key = "home.cloud"
+zh = "夸克网盘合集"
+en = "Quark downloads"
+
+[[message]]
+key = "home.site"
+zh = "打开墨页网站"
+en = "Visit Moji"
+
+[[message]]
+key = "home.credits"
+zh = "《小辣椒与萝卜头》由 David Revoy 创作，采用 CC BY 4.0 许可。其余为公版作品节选。"
+en = "Pepper & Carrot by David Revoy (CC BY 4.0). Other excerpts are in the public domain."
+
+[[message]]
+key = "home.tools"
+zh = "翻译与遮挡"
+en = "Translate & mask"
+
+[[message]]
+key = "home.hint"
+zh = "拖动框选文字、水印或漫蛙广告。遮挡和译文只保存在本机，不改原书。"
+en = "Drag over text, watermarks or ads. Edits stay on this device and leave the original unchanged."
+
+[[message]]
+key = "home.mask"
+zh = "遮挡选区"
+en = "Mask selection"
+
+[[message]]
+key = "home.undo"
+zh = "撤销上一步"
+en = "Undo"
+
+[[message]]
+key = "home.ocr"
+zh = "本机识别"
+en = "Recognize locally"
+
+[[message]]
+key = "home.source"
+zh = "原文及识别语言"
+en = "Source text and language"
+
+[[message]]
+key = "home.target"
+zh = "译文及目标语言"
+en = "Translation and language"
+
+[[message]]
+key = "home.translate"
+zh = "在线翻译"
+en = "Translate online"
+
+[[message]]
+key = "home.privacy"
+zh = "在线翻译会将框内文字发送给MyMemory，不上传图片。"
+en = "Only the source text is sent to MyMemory when you select online translation."
+
+[[message]]
+key = "home.apply"
+zh = "覆盖译文"
+en = "Apply translation"
+
+[[message]]
+key = "home.fail"
+zh = "操作失败，请重试或手动输入译文。"
+en = "Action failed. Retry or enter a translation yourself."
+
+[[message]]
+key = "home.save"
+zh = "保存并返回"
+en = "Save and return"
+
+[[message]]
+key = "home.wait"
+zh = "正在处理…"
+en = "Working…"
+
+[[message]]
+key = "home.cancel"
+zh = "取消"
+en = "Cancel"
+
+[[message]]
+key = "home.limit"
+zh = "请缩短原文至480字节以内。"
+en = "Shorten the text to 480 bytes or less."
