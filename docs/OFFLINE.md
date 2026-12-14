@@ -1,5 +1,7 @@
 # 墨页离线阅读（0.1.4 起）
 
+Android 0.1.4 使用独立包名 dev.lilyco.moji。旧版书架不会自动迁移，请保留旧应用与原文件，在新版重新导入。系统授权弹窗应显示「墨页 Moji」。
+
 1. 从 [GitHub Release](https://github.com/lilyco-42/moji/releases/latest) 安装。Windows x64 选择 MSI，Linux x64 选择 AppImage 并允许执行，Apple Silicon 选择 DMG，Android ARM64 选择 APK。请先核对签名状态与 SHA256SUMS.txt。
 2. 进入[网盘合集](https://moji.lilyco42.top/#/offline)，也可以直接打开 [Pepper & Carrot](https://pan.quark.cn/s/bca2b943137e) 或 [Miss Lonely](https://pan.quark.cn/s/610a7580be9d)。登录自己的夸克，点「保存到网盘」，再从网盘下载到本机。无需解压 CBZ。
 3. 回到墨页，点封面阅读。下次打开会恢复页码。

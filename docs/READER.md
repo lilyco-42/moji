@@ -605,8 +605,8 @@ max_peers = 4              # 1..=64，超了 swap/offer 与 swap/answer 报 Room
 
 ```
 GET /api/reader/env
-{"platform":"android","home":"/storage/emulated/0/Android/data/dev.lilyco.kuakestudio/files",
- "import_example":"/storage/emulated/0/Android/data/dev.lilyco.kuakestudio/files/onepiece.cbz"}
+{"platform":"android","home":"/storage/emulated/0/Android/data/dev.lilyco.moji/files",
+ "import_example":"/storage/emulated/0/Android/data/dev.lilyco.moji/files/onepiece.cbz"}
 ```
 
 - `platform` 取 `std::env::consts::OS`（`linux`/`windows`/`macos`/`android`/`ios`/`ohos`）。
