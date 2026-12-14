@@ -1,0 +1,25 @@
+name: Refresh release links
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+  schedule:
+    - cron: '47 1,7,13,19 * * *'
+permissions:
+  contents: write
+concurrency:
+  group: release-links
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: main
+          persist-credentials: false
+      - run: python3 scripts/release-index.py
+        env:
+          GH_TOKEN: ${{ github.token }}

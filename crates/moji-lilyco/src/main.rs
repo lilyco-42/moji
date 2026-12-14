@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(target_os = "windows", feature = "webview"),
+    windows_subsystem = "windows"
+)]
 //! Lilyco desktop host with optional native OS WebView (`--features webview`).
 //! Android continues to use the same `moji-reader-core` + `moji-server` through JNI.
 use lilyco::prelude::*;
@@ -56,17 +60,7 @@ fn import(path: &Path, home: &Path) -> Result<u32, AppError> {
 }
 
 #[cfg(feature = "webview")]
-fn wait_loopback_ready(port: u16) -> Result<(), AppError> {
-    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    for _ in 0..60 {
-        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(50)).is_ok()
-        {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    Err(failure(format!("本地阅读服务在 127.0.0.1:{port} 启动超时")))
-}
+static WINDOW: std::sync::OnceLock<(u16, PathBuf, PathBuf)> = std::sync::OnceLock::new();
 
 #[cfg(feature = "webview")]
 fn run_webview_window(port: u16, dist: PathBuf, home: PathBuf) -> Result<(), AppError> {
@@ -78,21 +72,27 @@ fn run_webview_window(port: u16, dist: PathBuf, home: PathBuf) -> Result<(), App
     };
     use wry::WebViewBuilder;
 
-    std::thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build();
-        if let Ok(rt) = rt {
-            let _ = rt.block_on(moji_server::serve(moji_server::Options {
-                port,
-                dist,
-                home,
-                token: None,
-            }));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let runtime = tokio::runtime::Runtime::new().map_err(failure)?;
+    runtime.spawn(async move {
+        let opts = moji_server::Options {
+            port,
+            dist,
+            home,
+            token: None,
+        };
+        if let Err(err) = moji_server::serve_ready(opts, |port| {
+            let _ = tx.send(Ok(port));
+        })
+        .await
+        {
+            let _ = tx.send(Err(err));
         }
     });
-
-    wait_loopback_ready(port)?;
+    let port = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
+        .map_err(failure)?
+        .map_err(failure)?;
     let entry = format!("http://127.0.0.1:{port}/");
     let allowed_prefix = entry.clone();
 
@@ -144,7 +144,12 @@ fn read(app: &Reader, ctx: &Context) -> Result<serde_json::Value, AppError> {
 
     #[cfg(feature = "webview")]
     if !app.headless {
-        run_webview_window(app.port, dist, home)?;
+        // Lilyco dispatches commands on a worker. Tao requires the OS main thread.
+        let explicit = std::env::args_os()
+            .any(|s| s == "--port" || s.to_string_lossy().starts_with("--port="));
+        WINDOW
+            .set((if explicit { app.port } else { 0 }, dist, home))
+            .map_err(|_| failure("窗口已初始化"))?;
         return Ok(serde_json::json!({"ok": true}));
     }
 
@@ -164,5 +169,12 @@ fn read(app: &Reader, ctx: &Context) -> Result<serde_json::Value, AppError> {
 }
 
 fn main() {
-    lilyco::run_with::<Reader>(lilyco::Backend::Cli)
+    lilyco::run_with::<Reader>(lilyco::Backend::Cli);
+    #[cfg(feature = "webview")]
+    if let Some((port, dist, home)) = WINDOW.get() {
+        if let Err(error) = run_webview_window(*port, dist.clone(), home.clone()) {
+            eprintln!("启动墨页失败: {error}");
+            std::process::exit(1);
+        }
+    }
 }
