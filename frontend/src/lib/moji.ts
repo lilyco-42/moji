@@ -32,7 +32,7 @@ export type ImportOutcome = Schemas["ImportOutcome"];
 export type ExportPackBody = Schemas["ExportPackBody"];
 export type ImportPackBody = Schemas["ImportPackBody"];
 
-async function readerFetch(path: string, init?: RequestInit): Promise<Response> {
+export async function readerFetch(path: string, init?: RequestInit): Promise<Response> {
   const send = () =>
     fetch(path, {
       ...init,

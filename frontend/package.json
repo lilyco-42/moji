@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "bun run i18n:gen && vite build",
+    "build": "bun run i18n:gen && vite build && bun run tools/ocr-assets.ts",
     "typecheck": "tsc --noEmit",
     "i18n:gen": "bun run tools/gen-i18n.ts",
     "i18n:check": "bun run i18n:gen && git diff --exit-code -- src/lib/i18n-dict.ts",
@@ -14,6 +14,10 @@
     "test": "bun test src"
   },
   "dependencies": {
+    "@tesseract.js-data/chi_sim": "^1.0.0",
+    "@tesseract.js-data/eng": "^1.0.0",
+    "@tesseract.js-data/jpn": "^1.0.0",
+    "@tesseract.js-data/kor": "^1.0.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "lucide-react": "^0.545.0",
@@ -21,7 +25,8 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "sonner": "^2.0.7",
-    "tailwind-merge": "^3.3.1"
+    "tailwind-merge": "^3.3.1",
+    "tesseract.js": "6"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.0",

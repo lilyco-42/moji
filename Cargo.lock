@@ -2174,7 +2174,7 @@ dependencies = [
 
 [[package]]
 name = "moji-lilyco"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "kuake-protocol",
  "lilyco",
@@ -2211,7 +2211,7 @@ dependencies = [
 
 [[package]]
 name = "moji-server"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "axum",
  "moji-reader-core",
