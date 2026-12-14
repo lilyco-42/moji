@@ -6,7 +6,8 @@ pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 for _ in {1..30}; do
   if xdotool search --onlyvisible --name '墨页' >/dev/null; then
-    port=$(sed -nE 's|.*127.0.0.1:([0-9]+)/.*|\1|p' "$RUNNER_TEMP/gui.log" |head -1)
+    port=$(sed -nE 's|.*127.0.0.1:([0-9]+).*|\1|p' "$RUNNER_TEMP/gui.log" |head -1)
+    test -n "$port"
     curl -fsS "http://127.0.0.1:$port/" | grep -qi '<html'
     exit 0
   fi
