@@ -2,7 +2,7 @@
 import json
 import re
 import subprocess
-from urllib.request import urlopen
+
 
 START = "<!-- moji-offline-start -->"
 END = "<!-- moji-offline-end -->"
@@ -34,8 +34,10 @@ def update(body, items):
 
 
 if __name__ == "__main__":
-    with urlopen("https://moji.lilyco42.top/api/offline-index", timeout=20) as result:
-        items = json.loads(result.read(150000))
+    items = json.loads(subprocess.check_output([
+        "curl", "-fsS", "--max-time", "20", "--retry", "2", "--max-filesize", "150000",
+        "https://moji.lilyco42.top/api/offline-index",
+    ]))
     path = "repos/lilyco-42/moji/releases/"
     release = json.loads(subprocess.check_output(["gh", "api", path + "latest"]))
     body = release["body"] or ""
