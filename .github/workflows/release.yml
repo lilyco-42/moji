@@ -120,6 +120,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist-all
+          pattern: release-*
           merge-multiple: true
       - name: Generate SHA256SUMS
         working-directory: dist-all
@@ -127,4 +128,5 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          body: "桌面版解压后运行 moji-lilyco，保留同目录 dist。Android ARM64 为测试签名包，安装前请备份原有书架数据。"
           files: dist-all/*
